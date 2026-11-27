@@ -4,6 +4,7 @@ import com.kd80.domain.Signal;
 import com.kd80.indicator.Buckets;
 import com.kd80.indicator.KdCalculator;
 import com.kd80.indicator.KdValue;
+import com.kd80.market.TwseDaily;
 import com.kd80.pipeline.CsvMarketData;
 import com.kd80.pipeline.ResearchPipeline;
 import com.kd80.publish.*;
@@ -52,6 +53,7 @@ public final class TestRunner {
         restartRecovery(fx);
         publisher();
         scheduler();
+        twseDaily();
         System.out.println("\n通過 " + passed + "　失敗 " + failed);
         System.exit(failed == 0 ? 0 : 1);
     }
@@ -208,6 +210,52 @@ public final class TestRunner {
         StringBuilder sb = new StringBuilder(store.events().size() + " " + store.tally());
         for (Signal s : store.allSignals()) sb.append(' ').append(s.id).append(s.status);
         return sb.toString();
+    }
+
+    // ---------- 證交所日K解析（資料是仿照官方格式手寫的）----------
+    static String quote(String date, String code, String volume, String o, String h, String l, String c) {
+        return "{\"Date\":\"" + date + "\",\"Code\":\"" + code + "\",\"Name\":\"測試" + code + "\",\"TradeVolume\":\"" + volume
+                + "\",\"OpeningPrice\":\"" + o + "\",\"HighestPrice\":\"" + h + "\",\"LowestPrice\":\"" + l
+                + "\",\"ClosingPrice\":\"" + c + "\"}";
+    }
+
+    static boolean rejects(Runnable r) {
+        try { r.run(); return false; } catch (IllegalArgumentException e) { return true; }
+    }
+
+    static void twseDaily() {
+        section("證交所日K解析");
+        String companies = "[{\"公司代號\":\"1101\",\"產業別\":\"01\",\"住址\":\"a \\\"b\\\" {c}, \\u53f0\"},"
+                + "{\"公司代號\":\"2321\",\"產業別\":\"27\"},{\"公司代號\":\"9103\",\"產業別\":\"91\"},"
+                + "{\"公司代號\":\"2330\",\"產業別\":\"24\"},{\"公司代號\":\"2317\",\"產業別\":\"31\"}]";
+        Set<String> common = TwseDaily.commonStockCodes(companies);
+        eq(Set.of("1101", "2321", "2330", "2317"), common, "排除 TDR（產業別 91）");
+
+        String quotes = " [ " + String.join(",",
+                quote("1151126", "00400A", "47211651", "10.88", "11.23", "10.88", "11.17"),
+                quote("1151126", "9103", "5000", "1.00", "1.10", "0.90", "1.00"),
+                quote("1151126", "1101", "12345999", "30.10", "30.50", "29.90", "30.00"),
+                quote("1151126", "2321", "141", "", "", "", ""),
+                quote("1151126", "2330", "2000", "100", "99", "98", "99"),
+                quote("1151126", "2317", "2000", "100", "101", "99", "--")) + " ] ";
+        TwseDaily.Result r = TwseDaily.parse(quotes, common);
+        eq(LocalDate.of(2026, 11, 26), r.date(), "民國日期轉西元");
+        eq(1, r.rows().size(), "ETF、TDR 不收，缺漏與異常不存成日K");
+        TwseDaily.Row row = r.rows().get(0);
+        eq("1101", row.code(), "代號");
+        eq(12345L, row.volume(), "股換張，零股捨去");
+        eq("30.10", row.open().toPlainString(), "開盤價保留原值");
+        eq("29.90", row.low().toPlainString(), "最低價");
+        eq(List.of("2321:INCOMPLETE_DATA", "2330:INVALID_DATA", "2317:INVALID_DATA"),
+                r.issues().stream().map(i -> i.code() + ":" + i.type()).toList(), "缺漏與異常分類");
+
+        check(rejects(() -> TwseDaily.parse("[]", common)), "空回應要拒絕");
+        check(rejects(() -> TwseDaily.parse("<html>error</html>", common)), "非 JSON 要拒絕");
+        check(rejects(() -> TwseDaily.parse("[{\"Date\":\"1151126\"", common)), "截斷的回應要拒絕");
+        check(rejects(() -> TwseDaily.parse("[{\"Date\":\"1151126\"}]", common)), "缺欄位要拒絕");
+        check(rejects(() -> TwseDaily.parse("[" + quote("1151125", "1101", "1", "1", "1", "1", "1") + ","
+                + quote("1151126", "2330", "1", "1", "1", "1", "1") + "]", common)), "混到兩個日期要拒絕");
+        check(rejects(() -> TwseDaily.parse("[" + quote("20261126", "1101", "1", "1", "1", "1", "1") + "]", common)), "日期格式改變要拒絕");
     }
 
     static Map<String, List<String>> readPosts(Path f) throws Exception {
