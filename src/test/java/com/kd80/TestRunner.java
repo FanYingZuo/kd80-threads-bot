@@ -230,14 +230,23 @@ public final class TestRunner {
         CsvMarketData full = new CsvMarketData(Path.of(fx, "bars_4.csv"));
         List<LocalDate> days = full.tradingDays();
         LocalDate start = days.get(60);
-        Map<String, List<String>> expected = readPosts(Path.of(fx, "posts_4.txt"));
+        // 對照組：推算開始前的鎖定後，同一個流程連續跑完
+        InMemorySignalStore continuousStore = new InMemorySignalStore();
+        Set<String> seeded = ResearchPipeline.lockedFromHistory(full, start);
+        seeded.forEach(code -> continuousStore.setLocked(code, true));
+        ResearchPipeline continuous = new ResearchPipeline(full, continuousStore, start);
         InMemorySignalStore store = new InMemorySignalStore();
         boolean same = true;
-        for (LocalDate d : days.subList(60, days.size())) {
+        for (LocalDate d : days) {
+            continuous.runDay(d);
+            if (d.isBefore(start)) continue;
+            List<String> expected = PostComposer.compose(DayReportBuilder.build(continuousStore, d, continuous.dayNumber(d)));
             // 模擬資料的日期可能跳過平日，所以允許缺日
-            same &= expected.get(d.toString()).equals(DailyRun.run(until(full, d), store, start, d, true));
+            same &= expected.equals(DailyRun.run(until(full, d), store, start, d, true));
         }
-        check(same, "每天重建流程的貼文逐字相同");
+        check(same, "每天重建流程的貼文和連續執行相同");
+        check(!seeded.isEmpty(), "模擬資料推算出有鎖定的股票");
+        lockSeeding();
         LocalDate last = days.get(days.size() - 1);
         String before = snapshot(store);
         DailyRun.run(until(full, last), store, start, last, true);
@@ -254,6 +263,34 @@ public final class TestRunner {
         check(empty.events().isEmpty() && empty.allSignals().isEmpty(), "拒絕時沒有寫入");
         check(!DailyRun.run(calendarOnly(List.of(thursday, monday)), empty, thursday, monday, true).isEmpty(), "允許缺日時照常執行");
         check(!DailyRun.run(calendarOnly(List.of(friday, monday)), empty, friday, monday, false).isEmpty(), "跨週末不算缺日");
+    }
+
+    /** 收盤都在最高點時 K 依序為 66.7、77.8、85.2；之後收在最低點為 56.8、37.9。 */
+    static void lockSeeding() {
+        LocalDate first = LocalDate.of(2026, 11, 2);                  // 週一
+        double[] closes = {110, 110, 110, 90, 90};
+        List<Bar> bars = new ArrayList<>();
+        for (int i = 0; i < closes.length; i++)
+            bars.add(new Bar(first.plusDays(i), 100, 110, 90, closes[i], 10, 999, 0));   // 量很小也要鎖定
+        MarketDataSource src = new MarketDataSource() {
+            public List<LocalDate> tradingDays() { return bars.stream().map(Bar::date).toList(); }
+            public List<StockInfo> stocks() { return List.of(new StockInfo("1111", "測試")); }
+            public Optional<Bar> bar(String c, LocalDate d) { return bars.stream().filter(b -> b.date().equals(d)).findFirst(); }
+            public Optional<Snapshot> snapshot(String c, LocalDate d) { return Optional.empty(); }
+        };
+        eq(Set.of(), ResearchPipeline.lockedFromHistory(src, first.plusDays(2)), "K 未達 80：不鎖定");
+        eq(Set.of("1111"), ResearchPipeline.lockedFromHistory(src, first.plusDays(3)), "K 達到 80：鎖定");
+        eq(Set.of("1111"), ResearchPipeline.lockedFromHistory(src, first.plusDays(4)), "K 掉到 56.8：維持鎖定");
+        eq(Set.of(), ResearchPipeline.lockedFromHistory(src, first.plusDays(5)), "K 掉到 37.9：解鎖");
+
+        InMemorySignalStore store = new InMemorySignalStore();
+        LocalDate day = first.plusDays(3);
+        DailyRun.run(until(src, day), store, day, day, false);
+        check(store.isLocked("1111"), "第一次執行套用推算的鎖定");
+        store.log(day, "1111", "MISSING_1300");
+        store.setLocked("1111", false);                                   // 假設研究期間已經解鎖
+        DailyRun.run(until(src, day), store, day, day, false);
+        check(!store.isLocked("1111"), "已有紀錄後不再推算，不蓋掉實際狀態");
     }
 
     static void refused(Runnable r, String name) {

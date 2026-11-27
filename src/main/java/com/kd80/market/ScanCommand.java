@@ -3,9 +3,12 @@ package com.kd80.market;
 import com.kd80.domain.Snapshot;
 import com.kd80.domain.StockInfo;
 import com.kd80.pipeline.ResearchPipeline;
+import com.kd80.report.DailyRun;
 import com.kd80.scheduler.TradingCalendar;
 import com.kd80.signal.QuoteWindow;
+import com.kd80.store.InMemorySignalStore;
 import com.kd80.store.JdbcSignalStore;
+import com.kd80.store.SignalStore;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -23,7 +26,7 @@ import java.util.stream.Collectors;
  * 用法：java -jar target/kd80-0.1.0.jar scan [--list] [--allow-gap]
  *   --list      只列出今天的候選股票，不查富果、不寫資料庫（任何時間都能跑）
  *   --allow-gap 最新日K不是前一個平日時仍然執行（只用在前一個平日是休市日）
- * 13:00 前執行會等到 13:00。環境變數 FUGLE_API_KEY、DB_USER、DB_PASSWORD，可選 DB_URL。
+ * 13:00 前執行會等到 13:00。環境變數 FUGLE_API_KEY、DB_USER、DB_PASSWORD，可選 DB_URL。研究開始前還需要 KD80_RESEARCH_START。
  */
 public final class ScanCommand {
     private ScanCommand() { }
@@ -69,10 +72,21 @@ public final class ScanCommand {
                 }
                 System.out.println("警告：" + msg);
             }
-            JdbcSignalStore signals = new JdbcSignalStore(() -> {
+            SignalStore signals = new JdbcSignalStore(() -> {
                 try { return DriverManager.getConnection(url, user, password); }
                 catch (SQLException e) { throw new IllegalStateException("資料庫錯誤：" + e.getMessage(), e); }
             });
+            if (DailyRun.notStarted(signals)) {
+                // 第一次 daily 之前資料庫還沒有鎖定狀態：只在記憶體裡套用推算結果，不寫入
+                String start = CollectDaily.env("KD80_RESEARCH_START", "");
+                if (start.isEmpty()) {
+                    System.err.println("研究還沒開始，請設定環境變數 KD80_RESEARCH_START（研究起始日，yyyy-MM-dd）");
+                    return 1;
+                }
+                InMemorySignalStore seeded = new InMemorySignalStore();
+                for (String code : ResearchPipeline.lockedFromHistory(data, LocalDate.parse(start))) seeded.setLocked(code, true);
+                signals = seeded;
+            }
             ResearchPipeline pipeline = new ResearchPipeline(data, signals, data.tradingDays().get(0));
             pipeline.warmUp(today);
             List<StockInfo> candidates = pipeline.candidates();
@@ -107,6 +121,9 @@ public final class ScanCommand {
             if (!s.notQueried().isEmpty()) System.out.println("沒查到：" + String.join(" ", s.notQueried()));
             if (s.stopped() != null) System.err.println("提早停止：" + s.stopped());
             return s.stopped() == null && s.failed().isEmpty() ? 0 : 1;
+        } catch (java.time.format.DateTimeParseException e) {
+            System.err.println("KD80_RESEARCH_START 格式要是 yyyy-MM-dd");
+            return 1;
         } catch (SQLException | IllegalStateException e) {
             System.err.println("資料庫錯誤：" + e.getMessage());
             return 1;

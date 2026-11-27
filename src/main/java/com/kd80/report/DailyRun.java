@@ -35,10 +35,15 @@ public final class DailyRun {
 
         LocalDate start = days.stream().filter(d -> !d.isBefore(researchStart)).findFirst().orElseThrow();
         ResearchPipeline pipeline = new ResearchPipeline(src, store, start);
+        // 還沒有任何紀錄：先推算研究開始前的鎖定狀態。有紀錄之後不再推算，才不會蓋掉實際判斷的結果
+        if (later == null) ResearchPipeline.lockedFromHistory(src, researchStart).forEach(code -> store.setLocked(code, true));
         pipeline.warmUp(day);
         pipeline.runDay(day);
         return PostComposer.compose(DayReportBuilder.build(store, day, pipeline.dayNumber(day)));
     }
+
+    /** 研究還沒開始：沒有任何訊號和事件紀錄。 */
+    public static boolean notStarted(SignalStore store) { return latestProcessed(store) == null; }
 
     /** 訊號和事件紀錄裡最新的日期；完全沒有紀錄回傳 null。 */
     private static LocalDate latestProcessed(SignalStore store) {

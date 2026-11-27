@@ -81,6 +81,29 @@ public final class ResearchPipeline {
         return out;
     }
 
+    /**
+     * 研究開始前的鎖定狀態推算：用 before 之前的日K依序套用鎖定規則，回傳最後是鎖定中的股票代號。
+     * 歷史沒有盤中值，用收盤 K 代替，所以和實際盤中判斷可能有出入；比第一根日K更早的鎖定看不到。
+     * 量不足達到 80 也會鎖定，所以不看成交量。只讀行情，不碰 store。
+     */
+    public static Set<String> lockedFromHistory(MarketDataSource src, LocalDate before) {
+        Set<String> out = new TreeSet<>();
+        List<LocalDate> calendar = src.tradingDays();
+        for (StockInfo st : src.stocks()) {
+            StockState S = new StockState();
+            boolean locked = false;
+            for (int i = 0; i < calendar.size() && calendar.get(i).isBefore(before); i++) {
+                Optional<Bar> ob = src.bar(st.code(), calendar.get(i));
+                if (ob.isEmpty()) continue;
+                KdValue kd = nextCloseKd(S, ob.get());
+                locked = TriggerRule.lockedAfter(locked, TriggerRule.decide(locked, kd.k(), true));
+                advance(S, i, ob.get(), kd);
+            }
+            if (locked) out.add(st.code());
+        }
+        return out;
+    }
+
     private StockState state(StockInfo info) { return states.computeIfAbsent(info.code(), k -> new StockState()); }
 
     /** 收盤 KD：9 日視窗 = 前 8 根 + 今日。 */
