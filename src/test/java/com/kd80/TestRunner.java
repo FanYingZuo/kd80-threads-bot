@@ -49,6 +49,7 @@ public final class TestRunner {
         returns();
         crossCheck(fx);
         idempotency(fx);
+        restartRecovery(fx);
         publisher();
         scheduler();
         System.out.println("\n通過 " + passed + "　失敗 " + failed);
@@ -173,6 +174,40 @@ public final class TestRunner {
             }
         }
         System.out.println("  比對了 " + totalSignals + " 筆訊號、" + totalPosts + " 則貼文");
+    }
+
+    // ---------- 重啟後用歷史日K暖機 ----------
+    static void restartRecovery(String fx) throws Exception {
+        section("重啟暖機（每個交易日都重啟一次，貼文仍逐字相同）");
+        for (int seed = 1; seed <= 8; seed++) {
+            CsvMarketData src = new CsvMarketData(Path.of(fx, "bars_" + seed + ".csv"));
+            InMemorySignalStore store = new InMemorySignalStore();
+            LocalDate start = src.tradingDays().get(60);
+            Map<String, List<String>> expectedPosts = readPosts(Path.of(fx, "posts_" + seed + ".txt"));
+            for (LocalDate d : src.tradingDays()) {
+                if (d.isBefore(start)) continue;
+                ResearchPipeline pipe = new ResearchPipeline(src, store, start);    // 重啟：記憶體狀態全部歸零
+                String before = snapshot(store);
+                pipe.warmUp(d);
+                eq(before, snapshot(store), "seed " + seed + " " + d + " 暖機不得寫入");
+                pipe.runDay(d);
+                List<String> got = PostComposer.compose(DayReportBuilder.build(store, d, pipe.dayNumber(d)));
+                eq(expectedPosts.get(d.toString()), got, "seed " + seed + " " + d + " 重啟後貼文");
+                pipe.warmUp(d);                                                      // 重複暖機無副作用
+            }
+            eq(Files.readAllLines(Path.of(fx, "signals_" + seed + ".csv")).size(), store.allSignals().size(),
+                    "seed " + seed + " 重啟後訊號筆數");
+        }
+        CsvMarketData src = new CsvMarketData(Path.of(fx, "bars_1.csv"));
+        ResearchPipeline pipe = new ResearchPipeline(src, new InMemorySignalStore(), src.tradingDays().get(60));
+        check(pipe.hasData(src.tradingDays().get(0)), "有行情的日期");
+        check(!pipe.hasData(LocalDate.of(1999, 1, 4)), "沒有行情的日期");
+    }
+
+    static String snapshot(InMemorySignalStore store) {
+        StringBuilder sb = new StringBuilder(store.events().size() + " " + store.tally());
+        for (Signal s : store.allSignals()) sb.append(' ').append(s.id).append(s.status);
+        return sb.toString();
     }
 
     static Map<String, List<String>> readPosts(Path f) throws Exception {

@@ -36,7 +36,12 @@ public class DailyJob {
     public void start() { scheduler.scheduleDaily("每日戰報", at, this::run); }
 
     void run(LocalDate day) {
+        if (!pipeline.hasData(day) || pipeline.dayNumber(day) < 1) {
+            System.out.println("[每日戰報] " + day + " 沒有行情資料或早於研究起始日，略過、不發文");
+            return;
+        }
         try {
+            pipeline.warmUp(day);       // 重啟後補回歷史；平常執行時沒有事可做
             pipeline.runDay(day);
             DayReport report = DayReportBuilder.build(store, day, pipeline.dayNumber(day));
             List<String> posts = PostComposer.compose(report);

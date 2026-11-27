@@ -47,12 +47,46 @@ public final class ResearchPipeline {
         for (StockInfo st : src.stocks()) processStock(st, day, idx);
     }
 
+    /**
+     * 用 day 之前的日K重建記憶體裡的日K歷史和收盤 KD（程式重啟後使用）。
+     * 完全不碰 store：不建訊號、不改鎖定、不結算、不投票。已處理過的日子會略過，可重複呼叫。
+     * 注意：停機期間漏跑的日子只會併入歷史，不會補建訊號或補判鎖定。
+     */
+    public void warmUp(LocalDate day) {
+        for (LocalDate d : days) {
+            if (!d.isBefore(day)) break;
+            if (!processed.add(d)) continue;
+            int idx = dayIndex.get(d);
+            for (StockInfo st : src.stocks()) {
+                StockState S = state(st);
+                src.bar(st.code(), d).ifPresent(b -> advance(S, idx, b, nextCloseKd(S, b)));
+            }
+        }
+    }
+
+    public boolean hasData(LocalDate day) { return dayIndex.containsKey(day); }
+
+    private StockState state(StockInfo info) { return states.computeIfAbsent(info.code(), k -> new StockState()); }
+
+    /** 收盤 KD：9 日視窗 = 前 8 根 + 今日。 */
+    private static KdValue nextCloseKd(StockState S, Bar b) {
+        double h9 = b.high(), l9 = b.low();
+        for (Bar x : S.hist.last(8)) { h9 = Math.max(h9, x.high()); l9 = Math.min(l9, x.low()); }
+        return KdCalculator.next(S.closeK, S.closeD, h9, l9, b.close());
+    }
+
+    private static void advance(StockState S, int idx, Bar b, KdValue closeNext) {
+        S.hist.add(idx, b);
+        S.closeK = closeNext.k();
+        S.closeD = closeNext.d();
+    }
+
     public void runAll() {
         for (LocalDate d : days) runDay(d);
     }
 
     private void processStock(StockInfo info, LocalDate day, int idx) {
-        StockState S = states.computeIfAbsent(info.code(), k -> new StockState());
+        StockState S = state(info);
         Optional<Bar> ob = src.bar(info.code(), day);
 
         if (idx > 0) settle(info, day, idx, ob);
@@ -63,17 +97,11 @@ public final class ResearchPipeline {
         }
         Bar b = ob.get();
 
-        // 收盤 KD：9 日視窗 = 前 8 根 + 今日
-        List<Bar> w8 = S.hist.last(8);
-        double h9 = b.high(), l9 = b.low();
-        for (Bar x : w8) { h9 = Math.max(h9, x.high()); l9 = Math.min(l9, x.low()); }
-        KdValue closeNext = KdCalculator.next(S.closeK, S.closeD, h9, l9, b.close());
+        KdValue closeNext = nextCloseKd(S, b);
 
         if (idx >= researchStart) evaluate(info, S, day, idx, b, closeNext);
 
-        S.hist.add(idx, b);
-        S.closeK = closeNext.k();
-        S.closeD = closeNext.d();
+        advance(S, idx, b, closeNext);
     }
 
     private void evaluate(StockInfo info, StockState S, LocalDate day, int idx, Bar b, KdValue closeNext) {
