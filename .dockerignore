@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+*.env
+target
+out
+testout
+*.log
+*.pem
+*.key
+*.p12
+*.jks

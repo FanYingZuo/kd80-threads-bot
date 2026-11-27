@@ -1,0 +1,39 @@
+name: kd80
+
+services:
+  db:
+    image: mysql:8.0
+    command: ["--character-set-server=utf8mb4", "--skip-character-set-client-handshake"]
+    environment:
+      TZ: Asia/Taipei
+      MYSQL_DATABASE: kd80
+      MYSQL_USER: kd80
+      MYSQL_PASSWORD: ${KD80_DB_PASSWORD:?請在 .env 設定 KD80_DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${KD80_DB_ROOT_PASSWORD:?請在 .env 設定 KD80_DB_ROOT_PASSWORD}
+    ports:
+      - "127.0.0.1:3307:3306"     # 只開放本機；用 3307 避開其他 MySQL
+    volumes:
+      - db-data:/var/lib/mysql
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro   # 只在第一次建立資料庫時執行
+    healthcheck:
+      # 用 TCP 檢查：初始化期間的暫時伺服器不開網路，不會誤判成已就緒
+      test: ["CMD-SHELL", "mysqladmin ping -h127.0.0.1 -ukd80 -p\"$$MYSQL_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
+  # 用法：docker compose run --rm app collect | backfill [代號...] | scan [--list] | fugle-check [代號]
+  app:
+    build: .
+    profiles: [tools]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:mysql://db:3306/kd80?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Taipei&allowPublicKeyRetrieval=true&useSSL=false
+      DB_USER: kd80
+      DB_PASSWORD: ${KD80_DB_PASSWORD}
+      FUGLE_API_KEY: ${FUGLE_API_KEY:-}     # 從主機環境變數帶入，不寫進檔案
+
+volumes:
+  db-data:
