@@ -20,7 +20,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.util.function.Supplier;
 
-/** 把已測試過的核心類別接成 Spring Bean。這個檔案尚未編譯過（環境無法下載 Spring）。 */
+/** 把已測試過的核心類別接成 Spring Bean。 */
 @Configuration
 public class Kd80Config {
 

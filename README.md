@@ -2,14 +2,17 @@
 
 ## 目錄
 - `src/main/java` 核心（只用 JDK，已有測試）、`src/test` 測試
-- `src/spring` Spring Boot 接線（已可建置，尚未實際執行）
-- `db/schema.sql` MySQL 8 資料表（尚未在真的 MySQL 執行過）
+- `src/spring` Spring Boot 接線（可建置、可啟動）
+- `db/schema.sql` MySQL 8 資料表
 - `fixtures/` 模擬資料、`build.sh` 編譯並跑測試（只要 JDK 17）
 
 ## 驗證過的 vs 沒驗證過的
 - 已驗證：核心計算、貼文格式（和 JS 版逐字相同）、發文流程（本機假伺服器）、排程時間計算
-- 只編譯過：JdbcSignalStore、JdbcPostLedger（沒連過真的 MySQL）
-- 建置成功但沒執行過：pom.xml 打包、Spring 接線（src/spring）
+- 已在 MySQL 8.0.46 驗證（一次性比對程式，未納入 `build.sh`）：schema、JdbcSignalStore（8 組模擬資料貼文逐字相同）、JdbcPostLedger
+- 只確認能打包和啟動（dry-run）：Spring 接線，每日排程工作還沒實際跑過
+
+## 已知問題
+- `DailyJob` 啟動後只跑「當天」，沒有先用歷史資料暖機。`ResearchPipeline` 的 KD 和日K歷史只存在記憶體，重啟後不足 60 日就不會產生訊號。正式使用前必須修正。
 
 ## 第一次執行
 1. `sh build.sh`：確認測試仍是 3225 通過

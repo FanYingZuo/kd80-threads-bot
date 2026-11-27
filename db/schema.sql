@@ -1,4 +1,5 @@
--- KD80 研究系統 MySQL 8 Schema（草案，尚未在真正的 MySQL 上執行，只做過語法與唯一鍵檢查）
+-- KD80 研究系統 MySQL 8 Schema（已在 MySQL 8.0.46 執行過）
+-- 程式算出的數值用 DOUBLE：先四捨五入再顯示會造成進位兩次。官方行情價格維持 DECIMAL。
 -- 原則：原始資料與計算資料分離；訊號建立後不被覆蓋；任何重跑都靠唯一鍵保證不重複。
 
 CREATE TABLE stocks (
@@ -79,15 +80,15 @@ CREATE TABLE signals (
   signal_no     VARCHAR(12)  NOT NULL COMMENT '顯示用編號 S001…',
   stock_id      BIGINT NOT NULL,
   signal_date   DATE   NOT NULL,
-  k_1300        DECIMAL(12,6) NOT NULL,
-  d_1300        DECIMAL(12,6) NOT NULL,
-  rsv_1300      DECIMAL(12,6) NULL,
+  k_1300        DOUBLE NOT NULL,
+  d_1300        DOUBLE NOT NULL,
+  rsv_1300      DOUBLE NULL,
   price_1300    DECIMAL(12,2) NOT NULL,
   close_price   DECIMAL(12,2) NOT NULL,
-  simulated_cost DECIMAL(14,4) NOT NULL COMMENT '(13:00 價 + 收盤) / 2',
-  k_close       DECIMAL(12,6) NOT NULL COMMENT '收盤 K，貼文顯示用',
-  chg_pct       DECIMAL(10,4) NOT NULL,
-  vol_chg_pct   DECIMAL(12,4) NOT NULL COMMENT '當日量相對前一日，盤後資料，只用於報表',
+  simulated_cost DOUBLE NOT NULL COMMENT '(13:00 價 + 收盤) / 2',
+  k_close       DOUBLE NOT NULL COMMENT '收盤 K，貼文顯示用',
+  chg_pct       DOUBLE NOT NULL,
+  vol_chg_pct   DOUBLE NOT NULL COMMENT '當日量相對前一日，盤後資料，只用於報表',
   calc_version  VARCHAR(20) NOT NULL COMMENT '計算規則版本，規則改了才能分辨舊資料',
   status        VARCHAR(12) NOT NULL DEFAULT 'WAITING' COMMENT 'WAITING / DONE / NO_TRADE',
   created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -124,10 +125,10 @@ CREATE TABLE signal_results (
   high_price   DECIMAL(12,2) NULL,
   low_price    DECIMAL(12,2) NULL,
   close_price  DECIMAL(12,2) NULL,
-  return_open  DECIMAL(10,4) NULL,
-  return_high  DECIMAL(10,4) NULL,
-  return_low   DECIMAL(10,4) NULL,
-  return_close DECIMAL(10,4) NULL,
+  return_open  DOUBLE NULL,
+  return_high  DOUBLE NULL,
+  return_low   DOUBLE NULL,
+  return_close DOUBLE NULL,
   limit_flag   VARCHAR(12) NOT NULL DEFAULT '',
   vote_eligible TINYINT(1) NOT NULL DEFAULT 0,
   completed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
