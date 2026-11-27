@@ -61,6 +61,7 @@ public final class TestRunner {
         twseDaily();
         quoteRules(fx);
         fugle();
+        backfill();
         System.out.println("\n通過 " + passed + "　失敗 " + failed);
         System.exit(failed == 0 ? 0 : 1);
     }
@@ -384,6 +385,51 @@ public final class TestRunner {
         } finally {
             server.stop(0);
         }
+    }
+
+    // ---------- 回補批次流程 ----------
+    static void backfill() throws Exception {
+        section("回補歷史日K批次流程");
+        List<String> saved = new ArrayList<>(), issues = new ArrayList<>(), asked = new ArrayList<>();
+        com.kd80.market.Backfill.Sink<RuntimeException> sink = new com.kd80.market.Backfill.Sink<>() {
+            public com.kd80.market.JdbcBarStore.Saved save(String code, List<Bar> bars) {
+                saved.add(code);
+                return new com.kd80.market.JdbcBarStore.Saved(2, 1, 1);
+            }
+            public void failed(String code, String type, String detail) { issues.add(code + ":" + type); }
+        };
+        List<Bar> one = List.of(new Bar(LocalDate.of(2026, 11, 26), 10, 11, 9, 10, 5, Double.POSITIVE_INFINITY, 0));
+
+        var s = com.kd80.market.Backfill.run(List.of("A", "B", "C", "D"), code -> {
+            if (code.equals("B")) throw new java.io.IOException("斷線");
+            if (code.equals("C")) return List.of();
+            return one;
+        }, sink);
+        eq(List.of("A", "D"), saved, "失敗和查無資料的不寫入，其他繼續");
+        eq(List.of("B:API_ERROR"), issues, "失敗有記錄");
+        eq(List.of("B"), s.failed(), "回報失敗代號");
+        eq(3, s.done(), "完成檔數含查無資料");
+        eq(1, s.empty(), "查無資料檔數");
+        eq(4, s.inserted(), "新增加總");
+        eq(2, s.unchanged(), "已存在加總");
+        eq(2, s.conflicts(), "衝突加總");
+        check(s.stopped() == null, "跑完沒有提早停止");
+
+        var down = com.kd80.market.Backfill.run(List.of("1", "2", "3", "4", "5", "6", "7"), code -> {
+            asked.add(code);
+            throw new java.io.IOException("斷線");
+        }, sink);
+        eq(com.kd80.market.Backfill.MAX_CONSECUTIVE_FAILURES, asked.size(), "連續失敗就停止");
+        check(down.stopped() != null, "有停止原因");
+
+        asked.clear();
+        var reset = com.kd80.market.Backfill.run(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9"), code -> {
+            asked.add(code);
+            if (code.equals("5")) return one;
+            throw new java.io.IOException("斷線");
+        }, sink);
+        eq(9, asked.size(), "中間成功一次，連續次數重算");
+        check(reset.stopped() == null, "不算提早停止");
     }
 
     static int fugleStatus(java.util.concurrent.Callable<?> call) throws Exception {

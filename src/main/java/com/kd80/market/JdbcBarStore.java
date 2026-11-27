@@ -1,9 +1,14 @@
 package com.kd80.market;
 
+import com.kd80.domain.Bar;
+
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.sql.*;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 
 /** 寫入 stocks、daily_bars、data_issues。已存的日K是原始資料，不覆蓋；重跑同一天不會重複寫入。 */
 public final class JdbcBarStore {
@@ -19,7 +24,7 @@ public final class JdbcBarStore {
             for (TwseDaily.Row r : day.rows()) {
                 long id = stockId(c, r);
                 String diff = compare(c, id, day.date(), r);
-                if (diff == null) { insert(c, id, day.date(), r, fetchedAt); inserted++; }
+                if (diff == null) { insert(c, id, day.date(), r, SOURCE, fetchedAt); inserted++; }
                 else if (diff.isEmpty()) unchanged++;
                 else {
                     conflicts++;
@@ -35,6 +40,55 @@ public final class JdbcBarStore {
             c.setAutoCommit(true);
         }
         return new Saved(inserted, unchanged, conflicts);
+    }
+
+    public List<String> listedCodes(Connection c) throws SQLException {
+        List<String> codes = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT stock_code FROM stocks WHERE market='TWSE' AND stock_type='普通股' ORDER BY stock_code");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) codes.add(rs.getString(1));
+        }
+        return codes;
+    }
+
+    /** 回補一檔的富果歷史日K（股票必須已存在）。一檔一個交易；已存的日K同樣不覆蓋。 */
+    public Saved saveHistory(Connection c, String code, List<Bar> bars, LocalDateTime fetchedAt) throws SQLException {
+        c.setAutoCommit(false);
+        int inserted = 0, unchanged = 0, conflicts = 0;
+        try {
+            long id;
+            String name;
+            try (PreparedStatement ps = c.prepareStatement("SELECT id,stock_name FROM stocks WHERE stock_code=?")) {
+                ps.setString(1, code);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) throw new SQLException("stocks 沒有這個代號：" + code);
+                    id = rs.getLong(1);
+                    name = rs.getString(2);
+                }
+            }
+            for (Bar b : bars) {
+                TwseDaily.Row r = new TwseDaily.Row(code, name, price(b.open()), price(b.high()), price(b.low()), price(b.close()), b.volume());
+                String diff = compare(c, id, b.date(), r);
+                if (diff == null) { insert(c, id, b.date(), r, "FUGLE", fetchedAt); inserted++; }
+                else if (diff.isEmpty()) unchanged++;
+                else {
+                    conflicts++;
+                    issue(c, b.date(), id, "INVALID_DATA", code + " 富果日K和已存資料不同（保留舊值）：" + diff);
+                }
+            }
+            c.commit();
+        } catch (SQLException | RuntimeException e) {
+            c.rollback();
+            throw e;
+        } finally {
+            c.setAutoCommit(true);
+        }
+        return new Saved(inserted, unchanged, conflicts);
+    }
+
+    private static BigDecimal price(double v) {
+        return BigDecimal.valueOf(v).setScale(2, RoundingMode.HALF_UP);
     }
 
     /** 同一天、同類型、同內容的問題只記一筆。 */
@@ -84,13 +138,13 @@ public final class JdbcBarStore {
         }
     }
 
-    private void insert(Connection c, long stockId, LocalDate date, TwseDaily.Row r, LocalDateTime fetchedAt) throws SQLException {
+    private void insert(Connection c, long stockId, LocalDate date, TwseDaily.Row r, String source, LocalDateTime fetchedAt) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(
                 "INSERT INTO daily_bars(stock_id,trade_date,open_price,high_price,low_price,close_price,volume,source,fetched_at) " +
                 "VALUES (?,?,?,?,?,?,?,?,?)")) {
             ps.setLong(1, stockId); ps.setDate(2, Date.valueOf(date));
             ps.setBigDecimal(3, r.open()); ps.setBigDecimal(4, r.high()); ps.setBigDecimal(5, r.low()); ps.setBigDecimal(6, r.close());
-            ps.setLong(7, r.volume()); ps.setString(8, SOURCE); ps.setObject(9, fetchedAt);
+            ps.setLong(7, r.volume()); ps.setString(8, source); ps.setObject(9, fetchedAt);
             ps.executeUpdate();
         }
     }

@@ -10,6 +10,9 @@ public class Kd80Application {
         if (args.length > 0 && args[0].equals("collect")) System.exit(com.kd80.market.CollectDaily.run());
         // `fugle-check [代號]`：確認富果 API Key 和回應欄位
         if (args.length > 0 && args[0].equals("fugle-check")) System.exit(com.kd80.market.FugleCheck.run(args.length > 1 ? args[1] : "2330"));
+        // `backfill [代號...]`：用富果回補歷史日K
+        if (args.length > 0 && args[0].equals("backfill"))
+            System.exit(com.kd80.market.BackfillCommand.run(java.util.List.of(args).subList(1, args.length)));
         SpringApplication.run(Kd80Application.class, args);
     }
 }

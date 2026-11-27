@@ -29,7 +29,7 @@ public final class CollectDaily {
     /** 清單或行情少於這個數量就視為回應不完整，整批不寫入（實際約 1000 檔以上）。 */
     private static final int MIN_STOCKS = 800;
     private static final int ATTEMPTS = 3;
-    private static final String DEFAULT_DB_URL =
+    static final String DEFAULT_DB_URL =
             "jdbc:mysql://localhost:3306/kd80?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Taipei";
 
     public static void main(String[] args) {
@@ -89,7 +89,7 @@ public final class CollectDaily {
         if (n < MIN_STOCKS) throw new IllegalArgumentException(what + "只有 " + n + " 檔，疑似回應不完整");
     }
 
-    private static String env(String name, String fallback) {
+    static String env(String name, String fallback) {
         String v = System.getenv(name);
         return v == null || v.isEmpty() ? fallback : v;
     }

@@ -33,7 +33,8 @@
 - 拿到 Key 後先執行：`mvn -q package`，再 `java -jar target/kd80-0.1.0.jar fugle-check 2330`（發出歷史、盤中各一次查詢，不寫資料庫）
 - 現價用 `closePrice`（`lastPrice` 含試撮價）；日K成交量由股換成張
 - 待實測：盤中成交量單位（文件沒明寫，推論為張）、當日資料內容。沒有漲跌停價，用它的日K不會標記漲跌停
-- 還沒做：回補歷史日K存檔、盤中依候選名單掃描、串進每日流程
+- 回補歷史日K：先跑過 `collect`，再 `java -jar target/kd80-0.1.0.jar backfill`（全部上市股，依請求間隔估計約 20 分鐘）或 `backfill 2330 2317`（指定代號）。抓近一年到昨天；已存的不覆蓋，值不同記在 `data_issues`；可重跑。批次流程有測試，**寫入 MySQL 和真實 API 都還沒實測**，第一次先指定一兩檔
+- 還沒做：盤中依候選名單掃描、串進每日流程
 - 依富果使用規範，行情只供自己研究；公開發文前要先確認授權
 
 ## 收集上市日K
@@ -49,7 +50,7 @@
 - 已實測：2026-11-27 抓到 11/26 資料，寫入 MySQL 8.0.46 共 1087 檔，1 檔缺開高低收
 
 ## 第一次執行
-1. `sh build.sh`：確認測試通過 4572、失敗 0
+1. `sh build.sh`：確認測試通過 4585、失敗 0
 2. 建資料庫：`mysql -u root -p -e "CREATE DATABASE kd80 CHARACTER SET utf8mb4"`，再 `mysql -u root -p kd80 < db/schema.sql`
 3. 設定環境變數 `DB_USER`、`DB_PASSWORD`
 4. `mvn -q package` 然後 `java -jar target/kd80-0.1.0.jar`（dry-run 預設開啟，只印貼文不發）
