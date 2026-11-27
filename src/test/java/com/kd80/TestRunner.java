@@ -62,6 +62,7 @@ public final class TestRunner {
         quoteRules(fx);
         fugle();
         backfill();
+        intradayScan();
         System.out.println("\n通過 " + passed + "　失敗 " + failed);
         System.exit(failed == 0 ? 0 : 1);
     }
@@ -430,6 +431,55 @@ public final class TestRunner {
         }, sink);
         eq(9, asked.size(), "中間成功一次，連續次數重算");
         check(reset.stopped() == null, "不算提早停止");
+    }
+
+    // ---------- 盤中掃描流程 ----------
+    static void intradayScan() throws Exception {
+        section("盤中掃描流程");
+        List<StockInfo> list = new ArrayList<>();
+        for (String code : new String[]{"A", "B", "C", "D"}) list.add(new StockInfo(code, code));
+        List<String> saved = new ArrayList<>(), issues = new ArrayList<>(), asked = new ArrayList<>();
+        com.kd80.market.IntradayScan.Sink<RuntimeException> sink = new com.kd80.market.IntradayScan.Sink<>() {
+            public void save(String code, Snapshot s) { saved.add(code); }
+            public void failed(String code, String type, String detail) { issues.add(code + ":" + type); }
+        };
+        LocalTime[] now = {LocalTime.of(13, 0)};
+
+        var s = com.kd80.market.IntradayScan.run(list, code -> {
+            if (code.equals("B")) throw new java.io.IOException("斷線");
+            if (code.equals("C")) return Optional.empty();
+            return Optional.of(new Snapshot(1, 1, 1, 1, 1, code.equals("D") ? LocalTime.of(13, 25) : now[0]));
+        }, sink, () -> now[0]);
+        eq(List.of("A"), saved, "只存時段內查到的");
+        eq(List.of("C", "D"), s.noData(), "沒報價和回應超出時段");
+        eq(List.of("B"), s.failed(), "失敗代號");
+        eq(List.of("B:API_ERROR"), issues, "失敗有記錄");
+        check(s.stopped() == null && s.notQueried().isEmpty(), "全部查完");
+
+        var late = com.kd80.market.IntradayScan.run(list, code -> {
+            asked.add(code);
+            Snapshot q = new Snapshot(1, 1, 1, 1, 1, now[0]);
+            now[0] = now[0].plusMinutes(13);
+            return Optional.of(q);
+        }, sink, () -> now[0]);
+        eq(List.of("A", "B"), asked, "13:25 起不再查");
+        eq(List.of("C", "D"), late.notQueried(), "回報沒查到的");
+        check(late.stopped() != null, "有停止原因");
+
+        asked.clear();
+        var early = com.kd80.market.IntradayScan.run(list, code -> { asked.add(code); return Optional.empty(); },
+                sink, () -> LocalTime.of(12, 59, 59));
+        check(asked.isEmpty() && early.notQueried().size() == 4, "13:00 前不查");
+
+        List<StockInfo> many = new ArrayList<>();
+        for (int i = 0; i < 9; i++) many.add(new StockInfo("X" + i, "X"));
+        var down = com.kd80.market.IntradayScan.run(many, code -> { throw new java.io.IOException("斷線"); },
+                sink, () -> LocalTime.of(13, 1));
+        eq(com.kd80.market.Backfill.MAX_CONSECUTIVE_FAILURES, down.failed().size(), "連續失敗就停止");
+        eq(4, down.notQueried().size(), "其餘列為沒查到");
+
+        eq(LocalDate.of(2026, 11, 26), com.kd80.market.IntradayScan.previousWeekday(LocalDate.of(2026, 11, 27)), "週五的前一個平日");
+        eq(LocalDate.of(2026, 11, 27), com.kd80.market.IntradayScan.previousWeekday(LocalDate.of(2026, 11, 30)), "週一的前一個平日是週五");
     }
 
     static int fugleStatus(java.util.concurrent.Callable<?> call) throws Exception {

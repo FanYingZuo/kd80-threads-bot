@@ -13,6 +13,9 @@ public class Kd80Application {
         // `backfill [代號...]`：用富果回補歷史日K
         if (args.length > 0 && args[0].equals("backfill"))
             System.exit(com.kd80.market.BackfillCommand.run(java.util.List.of(args).subList(1, args.length)));
+        // `scan [--list] [--allow-gap]`：盤中查詢候選股票
+        if (args.length > 0 && args[0].equals("scan"))
+            System.exit(com.kd80.market.ScanCommand.run(java.util.List.of(args).subList(1, args.length)));
         SpringApplication.run(Kd80Application.class, args);
     }
 }
