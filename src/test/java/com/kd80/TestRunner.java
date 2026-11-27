@@ -13,6 +13,7 @@ import com.kd80.pipeline.MarketDataSource;
 import com.kd80.pipeline.CsvMarketData;
 import com.kd80.pipeline.ResearchPipeline;
 import com.kd80.publish.*;
+import com.kd80.report.DailyRun;
 import com.kd80.report.DayReport;
 import com.kd80.report.DayReportBuilder;
 import com.kd80.report.PostComposer;
@@ -56,6 +57,7 @@ public final class TestRunner {
         crossCheck(fx);
         idempotency(fx);
         restartRecovery(fx);
+        dailyRun(fx);
         publisher();
         scheduler();
         twseDaily();
@@ -219,6 +221,62 @@ public final class TestRunner {
         StringBuilder sb = new StringBuilder(store.events().size() + " " + store.tally());
         for (Signal s : store.allSignals()) sb.append(' ').append(s.id).append(s.status);
         return sb.toString();
+    }
+
+    // ---------- 每日盤後執行 ----------
+    /** 每天重建流程（正式排程的做法）要和連續執行的貼文相同；不能安全執行時不可寫入任何東西。 */
+    static void dailyRun(String fx) throws Exception {
+        section("每日盤後執行");
+        CsvMarketData full = new CsvMarketData(Path.of(fx, "bars_4.csv"));
+        List<LocalDate> days = full.tradingDays();
+        LocalDate start = days.get(60);
+        Map<String, List<String>> expected = readPosts(Path.of(fx, "posts_4.txt"));
+        InMemorySignalStore store = new InMemorySignalStore();
+        boolean same = true;
+        for (LocalDate d : days.subList(60, days.size())) {
+            // 模擬資料的日期可能跳過平日，所以允許缺日
+            same &= expected.get(d.toString()).equals(DailyRun.run(until(full, d), store, start, d, true));
+        }
+        check(same, "每天重建流程的貼文逐字相同");
+        LocalDate last = days.get(days.size() - 1);
+        String before = snapshot(store);
+        DailyRun.run(until(full, last), store, start, last, true);
+        eq(before, snapshot(store), "同一天重跑沒有副作用");
+        refused(() -> DailyRun.run(until(full, days.get(70)), store, start, days.get(70), true), "已處理較新的日子時拒絕回頭跑");
+        eq(before, snapshot(store), "拒絕回頭跑時沒有寫入");
+
+        InMemorySignalStore empty = new InMemorySignalStore();
+        refused(() -> DailyRun.run(full, empty, start, days.get(70), true), "行情包含之後的日子時拒絕");
+        refused(() -> DailyRun.run(until(full, last), empty, start, last.plusDays(1), true), "當天沒有日K時拒絕");
+        refused(() -> DailyRun.run(until(full, days.get(59)), empty, start, days.get(59), true), "早於研究起始日時拒絕");
+        LocalDate monday = LocalDate.of(2026, 11, 23), friday = monday.minusDays(3), thursday = monday.minusDays(4);
+        refused(() -> DailyRun.run(calendarOnly(List.of(thursday, monday)), empty, thursday, monday, false), "缺前一個平日的日K時拒絕");
+        check(empty.events().isEmpty() && empty.allSignals().isEmpty(), "拒絕時沒有寫入");
+        check(!DailyRun.run(calendarOnly(List.of(thursday, monday)), empty, thursday, monday, true).isEmpty(), "允許缺日時照常執行");
+        check(!DailyRun.run(calendarOnly(List.of(friday, monday)), empty, friday, monday, false).isEmpty(), "跨週末不算缺日");
+    }
+
+    static void refused(Runnable r, String name) {
+        try { r.run(); check(false, name); }
+        catch (IllegalStateException e) { check(true, name); }
+    }
+
+    static MarketDataSource until(MarketDataSource s, LocalDate last) {
+        return new MarketDataSource() {
+            public List<LocalDate> tradingDays() { return s.tradingDays().stream().filter(d -> !d.isAfter(last)).toList(); }
+            public List<StockInfo> stocks() { return s.stocks(); }
+            public Optional<Bar> bar(String c, LocalDate d) { return s.bar(c, d); }
+            public Optional<Snapshot> snapshot(String c, LocalDate d) { return s.snapshot(c, d); }
+        };
+    }
+
+    static MarketDataSource calendarOnly(List<LocalDate> days) {
+        return new MarketDataSource() {
+            public List<LocalDate> tradingDays() { return days; }
+            public List<StockInfo> stocks() { return List.of(); }
+            public Optional<Bar> bar(String c, LocalDate d) { return Optional.empty(); }
+            public Optional<Snapshot> snapshot(String c, LocalDate d) { return Optional.empty(); }
+        };
     }
 
     // ---------- 候選股票篩選與盤中時段 ----------

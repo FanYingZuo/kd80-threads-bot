@@ -16,6 +16,9 @@ public class Kd80Application {
         // `scan [--list] [--allow-gap]`：盤中查詢候選股票
         if (args.length > 0 && args[0].equals("scan"))
             System.exit(com.kd80.market.ScanCommand.run(java.util.List.of(args).subList(1, args.length)));
+        // `daily [日期] [--allow-gap]`：用資料庫行情跑一天盤後流程，只印貼文
+        if (args.length > 0 && args[0].equals("daily"))
+            System.exit(com.kd80.market.DailyCommand.run(java.util.List.of(args).subList(1, args.length)));
         SpringApplication.run(Kd80Application.class, args);
     }
 }

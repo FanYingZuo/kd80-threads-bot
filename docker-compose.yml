@@ -22,7 +22,7 @@ services:
       timeout: 5s
       retries: 40
 
-  # 用法：docker compose run --rm app collect | backfill [代號...] | scan [--list] | fugle-check [代號]
+  # 用法：docker compose run --rm app collect | backfill [代號...] | scan [--list] | daily [日期] | fugle-check [代號]
   app:
     build: .
     profiles: [tools]
@@ -33,6 +33,7 @@ services:
       DB_URL: jdbc:mysql://db:3306/kd80?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Taipei&allowPublicKeyRetrieval=true&useSSL=false
       DB_USER: kd80
       DB_PASSWORD: ${KD80_DB_PASSWORD}
+      KD80_RESEARCH_START: ${KD80_RESEARCH_START:-}   # 研究起始日，daily 和每日工作需要
       FUGLE_API_KEY: ${FUGLE_API_KEY:-}     # 從主機環境變數帶入，不寫進檔案
 
 volumes:

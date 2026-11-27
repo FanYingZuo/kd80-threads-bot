@@ -1,7 +1,6 @@
 kd80:
-  csv: ${KD80_CSV:fixtures/bars_4.csv}      # 暫時用模擬資料；接上真實資料來源後移除
-  research-start-index: 60
-  report-time: "14:30"                      # 盤後產生並發文（台北時間）
+  research-start-date: ${KD80_RESEARCH_START:}   # 研究起始日 yyyy-MM-dd（必填，開始後不要改）
+  report-time: "14:30"                      # 盤後產生並發文（台北時間）；執行前要先 collect 當天日K
   threads:
     base-url: https://graph.threads.net
     user-id: ${THREADS_USER_ID:}

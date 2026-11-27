@@ -9,14 +9,16 @@
 ## 驗證過的 vs 沒驗證過的
 - 已驗證：富果真實 API（報價、歷史日K）、backfill 寫入 MySQL、核心計算、貼文格式（和 JS 版逐字相同）、發文流程（本機假伺服器）、排程時間計算、重啟後歷史暖機、證交所日K解析、候選股票篩選與盤中查詢時段、富果客戶端（假伺服器）
 - 已在 MySQL 8.0.46 驗證（一次性比對程式，未納入 `build.sh`）：schema、JdbcSignalStore（8 組模擬資料貼文逐字相同）、JdbcPostLedger
-- Spring 接線只確認能打包和啟動（dry-run）；`DailyJob` 單獨執行過一次（記憶體儲存、dry-run），定時觸發還沒實際跑過
+- 盤後流程已改讀資料庫。`daily` 指令在臨時的 MySQL 8.0 用真實日K加**假快照（用收盤日K充當盤中值）**連續跑過 2026-10-27～11-26：建訊號、結算、投票都有寫入，同一天重跑和回頭跑舊日期的保護有效（重跑只在無訊號的一天測過 MySQL，其餘由 `build.sh` 涵蓋）。還沒用真實盤中快照跑過
+- Spring 在 Docker 內可啟動（dry-run），沒給研究起始日會拒絕啟動；定時觸發還沒實際跑過
 
 ## 已知問題
-- 訊號流程仍讀模擬 CSV，還沒改用收集到的真實日K；上櫃行情和盤中查詢來源也還沒接
-- 模擬資料的股票代號（9901 起）和真實代號重疊：**模擬程式（`java -jar` 不加參數）不要和收集行情共用同一個資料庫**
+- 上櫃行情和盤中查詢來源還沒接
+- `collect`、`scan` 還沒排進定時工作。每日工作（14:30）執行前要先 `collect` 當天日K，否則只印錯誤、不寫入；官方何時更新還沒確認
+- 模擬資料的股票代號（9901 起）和真實代號重疊。模擬資料現在只剩 `com.kd80.App`（記憶體儲存）和測試在用，不要把它寫進收集行情的資料庫
 - 暖機只重建日K歷史和收盤 KD，不會補跑停機的日子：那幾天不建訊號、不判斷鎖定／解鎖，前一日的訊號也可能一直停在 WAITING
-- 第一次啟動時資料庫沒有鎖定狀態，早就在高檔（K ≥ 80）的股票會在第一天一起建立訊號
-- 每日工作中途失敗後，同一次執行內重跑當天不會有動作；請重啟程式再處理
+- 第一次啟動時資料庫沒有鎖定狀態，早就在高檔（K ≥ 80）的股票會在第一天一起建立訊號。上述假快照回放中，第一天 23 筆，之後四天為 6、4、2、2 筆。處理方式尚未決定，**決定前不要對正式資料庫執行 `daily`**
+- 每日工作中途失敗（例如資料庫斷線）後可以重跑，但寫到一半的那一檔可能已鎖定卻沒建訊號，已結算的訊號可能漏投票；重跑不會補上
 
 ## 盤中判斷規則（v2）
 - 13:00（含）到 13:25（不含）之間，候選股票**各查一次**；查詢當下 K ≥ 80 且量足才建訊號，同一次查詢 K ≤ 50 解鎖
@@ -39,7 +41,9 @@
   - `scan --list` 只列候選股票，不查富果、不寫資料庫
   - 最新日K沒到前一個平日會拒絕執行；前一個平日休市時加 `--allow-gap`。個股中間缺日K不會被檢查到
   - 已實測（2026-11-27 13:00，Docker）：候選 18 / 1087 檔，18 檔全部查到並存下，約 20 秒
-- 還沒做：盤後流程改讀資料庫（`JdbcMarketData`，目前仍讀模擬 CSV）、串進每日排程
+- 盤後流程：`java -jar target/kd80-0.1.0.jar daily [yyyy-MM-dd] [--allow-gap]`，需要環境變數 `KD80_RESEARCH_START`（研究起始日，決定第幾天，開始後不要改）。**會寫入訊號、鎖定和投票**，貼文只印不發。順序：13:00 `scan` → 收盤後 `collect` → `daily`
+  - 缺當天或前一個平日的日K會拒絕（休市後加 `--allow-gap`）；資料庫已處理到較新的日期時拒絕回頭跑
+- 還沒做：把 `scan`、`collect` 串進每日排程
 - 依富果使用規範，行情只供自己研究；公開發文前要先確認授權
 
 ## 收集上市日K
@@ -59,15 +63,15 @@
 1. 在這個資料夾建 `.env`（已被 git 排除，不可上傳），內容兩行：`KD80_DB_PASSWORD=自訂密碼`、`KD80_DB_ROOT_PASSWORD=另一組密碼`
 2. 主機設定環境變數 `FUGLE_API_KEY`（執行時帶進容器，不寫進映像檔）
 3. `docker compose up -d --wait db`（第一次會自動執行 `db/schema.sql`）
-4. `docker compose run --rm --build app collect`，之後同樣用法：`app backfill [代號...]`、`app scan [--list]`、`app fugle-check 2330`
+4. `docker compose run --rm --build app collect`，之後同樣用法：`app backfill [代號...]`、`app scan [--list]`、`app daily [日期]`、`app fugle-check 2330`
 - 改過程式要加 `--build` 重建映像檔。停止：`docker compose stop`。**`docker compose down -v` 會刪掉資料庫**
-- 不要直接 `docker compose run app`（不加指令）：那會啟動讀模擬資料的每日工作，和收集的行情共用資料庫
+- 不加指令的 `docker compose run app` 會啟動每日排程（讀資料庫、dry-run），一樣會寫入訊號和鎖定狀態
 
 ## 第一次執行
-1. `sh build.sh`：確認測試通過 4598、失敗 0
+1. `sh build.sh`：確認測試通過 4609、失敗 0
 2. 建資料庫：`mysql -u root -p -e "CREATE DATABASE kd80 CHARACTER SET utf8mb4"`，再 `mysql -u root -p kd80 < db/schema.sql`
 3. 設定環境變數 `DB_USER`、`DB_PASSWORD`
-4. `mvn -q package` 然後 `java -jar target/kd80-0.1.0.jar`（dry-run 預設開啟，只印貼文不發）
+4. 設定 `KD80_RESEARCH_START`，`mvn -q package` 然後 `java -jar target/kd80-0.1.0.jar`（dry-run 預設開啟，只印貼文不發）
 5. 確認無誤，再設定 `THREADS_USER_ID`、`THREADS_TOKEN` 並把 `kd80.threads.dry-run` 改 false
 
 有任何錯誤訊息直接貼給我。
