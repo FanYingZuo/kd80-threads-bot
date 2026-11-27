@@ -8,6 +8,8 @@ public class Kd80Application {
     public static void main(String[] args) {
         // `collect`：只收集一次上市日K就結束，不啟動 Spring，也不會排程或發文
         if (args.length > 0 && args[0].equals("collect")) System.exit(com.kd80.market.CollectDaily.run());
+        // `fugle-check [代號]`：確認富果 API Key 和回應欄位
+        if (args.length > 0 && args[0].equals("fugle-check")) System.exit(com.kd80.market.FugleCheck.run(args.length > 1 ? args[1] : "2330"));
         SpringApplication.run(Kd80Application.class, args);
     }
 }

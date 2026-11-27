@@ -7,7 +7,7 @@
 - `fixtures/` 模擬資料、`build.sh` 編譯並跑測試（只要 JDK 17）
 
 ## 驗證過的 vs 沒驗證過的
-- 已驗證：核心計算、貼文格式（和 JS 版逐字相同）、發文流程（本機假伺服器）、排程時間計算、重啟後歷史暖機、證交所日K解析、候選股票篩選與盤中查詢時段
+- 已驗證：核心計算、貼文格式（和 JS 版逐字相同）、發文流程（本機假伺服器）、排程時間計算、重啟後歷史暖機、證交所日K解析、候選股票篩選與盤中查詢時段、富果客戶端（假伺服器）
 - 已在 MySQL 8.0.46 驗證（一次性比對程式，未納入 `build.sh`）：schema、JdbcSignalStore（8 組模擬資料貼文逐字相同）、JdbcPostLedger
 - Spring 接線只確認能打包和啟動（dry-run）；`DailyJob` 單獨執行過一次（記憶體儲存、dry-run），定時觸發還沒實際跑過
 
@@ -27,6 +27,15 @@
 - 資料表和程式裡的 `*_1300`、`MISSING_1300` 沿用舊名稱；`calc_version` 為 `v2`
 - 還沒做：接盤中行情來源、依 `ResearchPipeline.candidates()` 的順序定時查詢。模擬資料仍是 13:00 的值
 
+## 富果行情客戶端（尚未用真實 Key 驗證）
+- `FugleClient`：盤中報價、歷史日K（未還原股價，單次區間小於一年）。依[官方文件](https://developer.fugle.tw/docs/data/intro/)撰寫
+- 金鑰只從環境變數 `FUGLE_API_KEY` 讀取，**不要寫進任何檔案**
+- 拿到 Key 後先執行：`mvn -q package`，再 `java -jar target/kd80-0.1.0.jar fugle-check 2330`（發出歷史、盤中各一次查詢，不寫資料庫）
+- 現價用 `closePrice`（`lastPrice` 含試撮價）；日K成交量由股換成張
+- 待實測：盤中成交量單位（文件沒明寫，推論為張）、當日資料內容。沒有漲跌停價，用它的日K不會標記漲跌停
+- 還沒做：回補歷史日K存檔、盤中依候選名單掃描、串進每日流程
+- 依富果使用規範，行情只供自己研究；公開發文前要先確認授權
+
 ## 收集上市日K
 資料來源：證交所 OpenAPI。只收上市普通股（排除 ETF、特別股、TDR），成交量換成張。
 
@@ -40,7 +49,7 @@
 - 已實測：2026-11-27 抓到 11/26 資料，寫入 MySQL 8.0.46 共 1087 檔，1 檔缺開高低收
 
 ## 第一次執行
-1. `sh build.sh`：確認測試通過 4538、失敗 0
+1. `sh build.sh`：確認測試通過 4572、失敗 0
 2. 建資料庫：`mysql -u root -p -e "CREATE DATABASE kd80 CHARACTER SET utf8mb4"`，再 `mysql -u root -p kd80 < db/schema.sql`
 3. 設定環境變數 `DB_USER`、`DB_PASSWORD`
 4. `mvn -q package` 然後 `java -jar target/kd80-0.1.0.jar`（dry-run 預設開啟，只印貼文不發）

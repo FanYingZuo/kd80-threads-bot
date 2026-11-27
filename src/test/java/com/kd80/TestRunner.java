@@ -5,6 +5,7 @@ import com.kd80.indicator.Buckets;
 import com.kd80.indicator.KdCalculator;
 import com.kd80.indicator.KdValue;
 import com.kd80.market.TwseDaily;
+import com.kd80.market.FugleClient;
 import com.kd80.domain.Bar;
 import com.kd80.domain.Snapshot;
 import com.kd80.domain.StockInfo;
@@ -59,6 +60,7 @@ public final class TestRunner {
         scheduler();
         twseDaily();
         quoteRules(fx);
+        fugle();
         System.out.println("\n通過 " + passed + "　失敗 " + failed);
         System.exit(failed == 0 ? 0 : 1);
     }
@@ -293,6 +295,111 @@ public final class TestRunner {
         InMemorySignalStore store = new InMemorySignalStore();
         new ResearchPipeline(quoting(src, at, new ArrayList<>()), store, src.tradingDays().get(60)).runAll();
         return store.allSignals().size();
+    }
+
+    // ---------- 富果客戶端（本機假伺服器；回應內容依官方文件欄位手寫）----------
+    static void fugle() throws Exception {
+        section("富果行情客戶端（假伺服器）");
+        Deque<Object[]> replies = new ArrayDeque<>();           // {狀態碼, 內容}
+        List<String> requests = new ArrayList<>(), keys = new ArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", ex -> {
+            requests.add(ex.getRequestURI().toString());
+            keys.add(ex.getRequestHeaders().getFirst("X-API-KEY"));
+            Object[] r = replies.isEmpty() ? new Object[]{500, ""} : replies.poll();
+            byte[] body = ((String) r[1]).getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders((int) r[0], body.length == 0 ? -1 : body.length);
+            if (body.length > 0) ex.getResponseBody().write(body);
+            ex.close();
+        });
+        server.start();
+        try {
+            List<Duration> sleeps = new ArrayList<>();
+            Instant[] now = {ZonedDateTime.of(2026, 11, 27, 13, 0, 5, 0, ZoneId.of("Asia/Taipei")).toInstant()};
+            Clock clock = new Clock() {
+                public ZoneId getZone() { return ZoneId.of("Asia/Taipei"); }
+                public Clock withZone(ZoneId z) { return this; }
+                public Instant instant() { return now[0]; }
+            };
+            FugleClient api = new FugleClient("http://127.0.0.1:" + server.getAddress().getPort() + "/v1.0/stock",
+                    "SECRETKEY", clock, d -> { sleeps.add(d); now[0] = now[0].plus(d); });
+
+            String q = "{\"date\":\"2026-11-27\",\"symbol\":\"2330\",\"name\":\"台積電\",\"openPrice\":100,\"highPrice\":105.5,"
+                    + "\"lowPrice\":99,\"closePrice\":104,\"lastPrice\":999,\"bids\":[{\"price\":103.5,\"size\":2}],"
+                    + "\"total\":{\"tradeVolume\":1234,\"time\":1685322000049353},\"isTrial\":false,\"x\":null}";
+            replies.add(new Object[]{200, q});
+            Snapshot s = api.quote("2330").orElseThrow();
+            eq(new Snapshot(100, 105.5, 99, 104, 1234, LocalTime.of(13, 0, 5)), s, "現價用 closePrice，不用含試撮的 lastPrice");
+            eq("/v1.0/stock/intraday/quote/2330", requests.get(0), "報價網址");
+            eq("SECRETKEY", keys.get(0), "金鑰放在標頭");
+            check(!requests.get(0).contains("SECRETKEY"), "金鑰不進網址");
+            check(sleeps.isEmpty(), "第一次不用等");
+
+            replies.add(new Object[]{200, q.replace("2026-11-27", "2026-11-26")});
+            check(api.quote("2330").isEmpty(), "回的是前一天的資料：不採用");
+            eq(Duration.ofMillis(1050), sleeps.get(0), "同類請求至少間隔 1.05 秒");
+            replies.add(new Object[]{200, q.replace("\"x\":null", "\"tradingHalt\":{\"isHalted\":true}")});
+            check(api.quote("2330").isEmpty(), "暫停交易：不採用");
+            replies.add(new Object[]{200, "{\"date\":\"2026-11-27\",\"symbol\":\"2330\",\"total\":{\"tradeVolume\":0}}"});
+            check(api.quote("2330").isEmpty(), "今天還沒成交：不採用");
+            replies.add(new Object[]{404, "{}"});
+            check(api.quote("2330").isEmpty(), "404：沒有資料");
+
+            sleeps.clear();
+            replies.add(new Object[]{429, "{}"});
+            replies.add(new Object[]{200, q});
+            Snapshot retried = api.quote("2330").orElseThrow();
+            check(sleeps.contains(Duration.ofSeconds(60)), "429 等 60 秒再試");
+            check(retried.queriedAt().isAfter(LocalTime.of(13, 1)), "查詢時間記重試成功那次");
+
+            for (int status : new int[]{401, 403}) {
+                int before = requests.size();
+                replies.add(new Object[]{status, "{}"});
+                eq(status, fugleStatus(() -> api.quote("2330")), status + " 丟出例外");
+                eq(before + 1, requests.size(), status + " 不重試");
+            }
+            int before = requests.size();
+            eq(500, fugleStatus(() -> api.quote("2330")), "伺服器一直出錯");
+            eq(before + 3, requests.size(), "5xx 最多試 3 次");
+            replies.add(new Object[]{200, "<html>"});
+            eq(0, fugleStatus(() -> api.quote("2330")), "看不懂的回應");
+            replies.add(new Object[]{200, q.replace("\"lowPrice\":99", "\"lowPrice\":200")});
+            eq(0, fugleStatus(() -> api.quote("2330")), "開高低收不合理");
+
+            replies.add(new Object[]{200, "{\"symbol\":\"2330\",\"data\":["
+                    + "{\"date\":\"2026-11-26\",\"open\":10,\"high\":11,\"low\":9,\"close\":10.5,\"volume\":2500999},"
+                    + "{\"date\":\"2026-11-25\",\"open\":10,\"high\":10,\"low\":10,\"close\":10,\"volume\":999}]}"});
+            List<Bar> bars = api.dailyBars("2330", LocalDate.of(2025, 11, 28), LocalDate.of(2026, 11, 27));
+            eq(2, bars.size(), "日K筆數");
+            eq(LocalDate.of(2026, 11, 25), bars.get(0).date(), "由舊到新");
+            eq(2500L, bars.get(1).volume(), "股換張");
+            eq(0L, bars.get(0).volume(), "不足一張捨去");
+            String url = requests.get(requests.size() - 1);
+            check(url.contains("from=2025-11-28&to=2026-11-27") && url.contains("adjusted=false") && url.contains("timeframe=D"), "日K參數");
+            replies.add(new Object[]{404, "{}"});
+            check(api.dailyBars("2330", LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 2)).isEmpty(), "查無資料回空清單");
+            check(rejects(() -> uncheck(() -> api.dailyBars("2330", LocalDate.of(2025, 11, 27), LocalDate.of(2026, 11, 27)))), "滿一年要拒絕");
+            check(rejects(() -> uncheck(() -> api.quote("../secret"))), "不合法代號要拒絕");
+            check(rejects(() -> new FugleClient(" ")), "沒有金鑰要拒絕");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    static int fugleStatus(java.util.concurrent.Callable<?> call) throws Exception {
+        try {
+            call.call();
+            return -1;
+        } catch (FugleClient.FugleException e) {
+            check(!e.getMessage().contains("SECRETKEY"), "例外訊息不含金鑰");
+            return e.status;
+        }
+    }
+
+    static void uncheck(java.util.concurrent.Callable<?> call) {
+        try { call.call(); }
+        catch (RuntimeException e) { throw e; }
+        catch (Exception e) { throw new IllegalStateException(e); }
     }
 
     // ---------- 證交所日K解析（資料是仿照官方格式手寫的）----------
