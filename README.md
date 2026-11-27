@@ -2,14 +2,14 @@
 
 ## 目錄
 - `src/main/java` 核心（只用 JDK，已有測試）、`src/test` 測試
-- `src/spring` Spring Boot 接線（尚未建置過）
+- `src/spring` Spring Boot 接線（已可建置，尚未實際執行）
 - `db/schema.sql` MySQL 8 資料表（尚未在真的 MySQL 執行過）
 - `fixtures/` 模擬資料、`build.sh` 編譯並跑測試（只要 JDK 17）
 
 ## 驗證過的 vs 沒驗證過的
 - 已驗證：核心計算、貼文格式（和 JS 版逐字相同）、發文流程（本機假伺服器）、排程時間計算
 - 只編譯過：JdbcSignalStore、JdbcPostLedger（沒連過真的 MySQL）
-- 完全沒跑過：pom.xml、Spring 接線（src/spring）
+- 建置成功但沒執行過：pom.xml 打包、Spring 接線（src/spring）
 
 ## 第一次執行
 1. `sh build.sh`：確認測試仍是 3225 通過
