@@ -1,0 +1,284 @@
+package com.kd80;
+
+import com.kd80.domain.Signal;
+import com.kd80.indicator.Buckets;
+import com.kd80.indicator.KdCalculator;
+import com.kd80.indicator.KdValue;
+import com.kd80.pipeline.CsvMarketData;
+import com.kd80.pipeline.ResearchPipeline;
+import com.kd80.publish.*;
+import com.kd80.report.DayReport;
+import com.kd80.report.DayReportBuilder;
+import com.kd80.report.PostComposer;
+import com.kd80.scheduler.DailyScheduler;
+import com.kd80.signal.TriggerRule;
+import com.kd80.signal.TriggerRule.Action;
+import com.kd80.store.InMemorySignalStore;
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.PrintStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.*;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/** 不依賴任何套件的測試跑法：java -cp out:testout com.kd80.TestRunner。之後可原樣搬到 JUnit。 */
+public final class TestRunner {
+    static int passed = 0, failed = 0;
+
+    static void check(boolean ok, String name) {
+        if (ok) passed++;
+        else { failed++; System.out.println("  FAIL  " + name); }
+    }
+
+    static void eq(Object exp, Object act, String name) {
+        check(Objects.equals(exp, act), name + "  期望=" + exp + " 實際=" + act);
+    }
+
+    static void section(String s) { System.out.println("● " + s); }
+
+    public static void main(String[] a) throws Exception {
+        System.setOut(new PrintStream(System.out, true, StandardCharsets.UTF_8));
+        String fx = a.length > 0 ? a[0] : "fixtures";
+        triggerRule();
+        kd();
+        buckets();
+        returns();
+        crossCheck(fx);
+        idempotency(fx);
+        publisher();
+        scheduler();
+        System.out.println("\n通過 " + passed + "　失敗 " + failed);
+        System.exit(failed == 0 ? 0 : 1);
+    }
+
+    // ---------- 鎖定規則（對照交接文件 4.3 的例子）----------
+    static void triggerRule() {
+        section("鎖定規則");
+        double[] ks = {82, 86, 75, 50, 68, 80, 90};
+        boolean locked = false;
+        List<Action> got = new ArrayList<>();
+        for (double k : ks) {
+            Action act = TriggerRule.decide(locked, k, true);
+            got.add(act);
+            locked = TriggerRule.lockedAfter(locked, act);
+        }
+        eq(List.of(Action.CREATE_SIGNAL, Action.STAY_LOCKED, Action.STAY_LOCKED, Action.UNLOCK, Action.NOTHING,
+                Action.CREATE_SIGNAL, Action.STAY_LOCKED), got, "D1~D7：建訊號 A、解鎖、D6 建訊號 B");
+        eq(Action.LOCK_WITHOUT_SIGNAL, TriggerRule.decide(false, 85, false), "量不足：不建訊號");
+        check(TriggerRule.lockedAfter(false, Action.LOCK_WITHOUT_SIGNAL), "量不足仍然鎖定");
+        eq(Action.NOTHING, TriggerRule.decide(false, 79.99, true), "K=79.99 不觸發");
+        eq(Action.CREATE_SIGNAL, TriggerRule.decide(false, 80, true), "K=80 觸發");
+        eq(Action.UNLOCK, TriggerRule.decide(true, 50, true), "K=50 解鎖");
+        eq(Action.STAY_LOCKED, TriggerRule.decide(true, 50.01, true), "K=50.01 維持鎖定");
+        eq(Action.STAY_LOCKED, TriggerRule.decide(true, 95, true), "鎖定中 K≥80 不重複建立");
+    }
+
+    // ---------- KD ----------
+    static void kd() {
+        section("KD 計算");
+        KdValue v = KdCalculator.next(50, 50, 100, 0, 90);
+        check(Math.abs(v.rsv() - 90) < 1e-12 && Math.abs(v.k() - 63.333333333333336) < 1e-9 && Math.abs(v.d() - 54.44444444444445) < 1e-9, "K、D 公式");
+        KdValue f = KdCalculator.next(77, 66, 10, 10, 10);
+        check(f.flat() && f.k() == 77 && f.d() == 66, "最高=最低：K、D 維持前一日");
+    }
+
+    // ---------- 分格 ----------
+    static void buckets() {
+        section("分格邊界");
+        eq("DN_50P", Buckets.volume(-50), "量 -50% 歸「減 50% 以上」");
+        eq("DN_30_50", Buckets.volume(-49.99), "-49.99");
+        eq("DN_30_50", Buckets.volume(-30), "-30 歸 30～50");
+        eq("DN_0_10", Buckets.volume(-0.01), "-0.01");
+        eq("UP_0_10", Buckets.volume(0), "0 歸增 0～10");
+        eq("UP_10_30", Buckets.volume(10), "10 歸增 10～30");
+        eq("UP_200P", Buckets.volume(200), "200 歸增 200 以上");
+        Set<String> valid = new HashSet<>();
+        Buckets.ALL.get(Buckets.VOLUME).forEach(b -> valid.add(b.code()));
+        boolean allValid = true;
+        for (double x = -120; x <= 400; x += 0.5) allValid &= valid.contains(Buckets.volume(x));
+        check(allValid, "量能每個值都落在某一格");
+        eq("D0_2", Buckets.ma5Days(2), "2 日");
+        eq("D3_4", Buckets.ma5Days(3), "3 日");
+        eq("D10P", Buckets.ma5Days(10), "10 日");
+        eq("A_5_20", Buckets.maPosition(10, 9, 9, 11), "站上 5、20，跌破 60");
+        eq("A_NONE", Buckets.maPosition(10, 10, 10, 10), "價等於均線算跌破");
+        eq("LT_236", Buckets.fib(0.2359), "回撤 23.59%");
+        eq("R236_382", Buckets.fib(0.236), "回撤 23.6% 歸下一格");
+        eq("GE_618", Buckets.fib(0.618), "回撤 61.8%");
+        eq(null, Buckets.fib(null), "高低相同不分格");
+    }
+
+    // ---------- 報酬（文件 6.4 範例）----------
+    static void returns() {
+        section("報酬率");
+        double cost = (100 + 102) / 2.0;
+        eq(101.0, cost, "模擬成本 101");
+        check(Math.abs(ResearchPipeline.ret(105, cost) - 3.9604) < 1e-3, "開盤 +3.96%");
+        check(Math.abs(ResearchPipeline.ret(110, cost) - 8.9109) < 1e-3, "最高 +8.91%");
+        check(Math.abs(ResearchPipeline.ret(99, cost) - -1.9802) < 1e-3, "最低 -1.98%");
+        check(Math.abs(ResearchPipeline.ret(108, cost) - 6.9307) < 1e-3, "收盤 +6.93%");
+    }
+
+    // ---------- 和 JavaScript 模擬引擎逐項、逐字比對 ----------
+    static void crossCheck(String fx) throws Exception {
+        section("與模擬引擎交叉比對（8 組資料、每個交易日的貼文逐字相同）");
+        int totalPosts = 0, totalSignals = 0;
+        for (int seed = 1; seed <= 8; seed++) {
+            CsvMarketData src = new CsvMarketData(Path.of(fx, "bars_" + seed + ".csv"));
+            InMemorySignalStore store = new InMemorySignalStore();
+            ResearchPipeline pipe = new ResearchPipeline(src, store, src.tradingDays().get(60));
+            Map<String, List<String>> expectedPosts = readPosts(Path.of(fx, "posts_" + seed + ".txt"));
+            for (LocalDate d : src.tradingDays()) {
+                pipe.runDay(d);
+                if (pipe.dayNumber(d) < 1) continue;
+                List<String> got = PostComposer.compose(DayReportBuilder.build(store, d, pipe.dayNumber(d)));
+                List<String> exp = expectedPosts.get(d.toString());
+                totalPosts += got.size();
+                if (!got.equals(exp)) {
+                    check(false, "seed " + seed + " " + d + " 貼文不同");
+                    for (int i = 0; i < Math.min(got.size(), exp.size()); i++) if (!got.get(i).equals(exp.get(i))) { System.out.println("--- Java 第 " + (i + 1) + " 則\n" + got.get(i) + "\n--- JS\n" + exp.get(i)); break; }
+                } else check(true, "");
+                for (String p : got) check(p.codePointCount(0, p.length()) <= 500, "seed " + seed + " " + d + " 超過 500 字");
+            }
+            // 訊號逐筆比對
+            List<String> lines = Files.readAllLines(Path.of(fx, "signals_" + seed + ".csv"), StandardCharsets.UTF_8);
+            List<Signal> sigs = store.allSignals();
+            eq(lines.size(), sigs.size(), "seed " + seed + " 訊號筆數");
+            for (int i = 0; i < Math.min(lines.size(), sigs.size()); i++) {
+                String[] f = lines.get(i).split(",");
+                Signal s = sigs.get(i);
+                String tag = "seed " + seed + " " + f[0];
+                eq(f[0], s.id, tag + " 編號");
+                eq(f[2], s.signalDate.toString(), tag + " 日期");
+                check(Math.abs(Double.parseDouble(f[3]) - s.k1300) < 1e-6, tag + " K");
+                check(Math.abs(Double.parseDouble(f[4]) - s.d1300) < 1e-6, tag + " D");
+                check(Math.abs(Double.parseDouble(f[5]) - s.cost) < 1e-5, tag + " 成本");
+                eq(f[6], s.status.name(), tag + " 狀態");
+                if (f[6].equals("DONE")) check(Math.abs(Double.parseDouble(f[7]) - s.rOpen) < 1e-6, tag + " 開盤報酬");
+                eq(f[8], s.vote ? "1" : "0", tag + " 投票資格");
+                eq(Integer.parseInt(f[9]), s.indicators.ma5RiseDays(), tag + " 5MA 遞增日數");
+                eq(f[10], Buckets.label(Buckets.MA_POS, s.buckets.get(Buckets.MA_POS)), tag + " 均線位置");
+                eq(f[11], Buckets.label(Buckets.BB, s.buckets.get(Buckets.BB)), tag + " 布林");
+                totalSignals++;
+            }
+            // 每個分類的票數加總必須等於獲利交易數（FIB 在高低相同時不分格，除外）
+            long win = sigs.stream().filter(s -> s.status == Signal.Status.DONE && s.vote).count();
+            for (String cat : Buckets.ALL.keySet()) {
+                int sum = store.tally().getOrDefault(cat, Map.of()).values().stream().mapToInt(Integer::intValue).sum();
+                if (!cat.equals(Buckets.FIB)) eq((int) win, sum, "seed " + seed + " " + cat + " 票數加總 = 獲利交易數");
+            }
+        }
+        System.out.println("  比對了 " + totalSignals + " 筆訊號、" + totalPosts + " 則貼文");
+    }
+
+    static Map<String, List<String>> readPosts(Path f) throws Exception {
+        Map<String, List<String>> m = new LinkedHashMap<>();
+        String day = null;
+        List<String> cur = null;
+        StringBuilder sb = null;
+        for (String line : Files.readAllLines(f, StandardCharsets.UTF_8)) {
+            if (line.startsWith("@@DAY ")) {
+                if (sb != null) cur.add(sb.toString());
+                sb = null;
+                day = line.substring(6);
+                cur = new ArrayList<>();
+                m.put(day, cur);
+            } else if (line.startsWith("@@POST ")) {
+                if (sb != null) cur.add(sb.toString());
+                sb = new StringBuilder();
+            } else {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(line);
+            }
+        }
+        if (sb != null) cur.add(sb.toString());
+        return m;
+    }
+
+    // ---------- 冪等 ----------
+    static void idempotency(String fx) throws Exception {
+        section("冪等（重跑不會重複建訊號、重複投票）");
+        CsvMarketData src = new CsvMarketData(Path.of(fx, "bars_4.csv"));
+        InMemorySignalStore store = new InMemorySignalStore();
+        ResearchPipeline pipe = new ResearchPipeline(src, store, src.tradingDays().get(60));
+        pipe.runAll();
+        int n = store.allSignals().size();
+        String tallyBefore = store.tally().toString();
+        for (LocalDate d : src.tradingDays()) pipe.runDay(d);          // 全部重跑一次
+        eq(n, store.allSignals().size(), "訊號筆數不變");
+        eq(tallyBefore, store.tally().toString(), "票數不變");
+        Signal first = store.allSignals().get(0);
+        check(!store.addVote(first.id, Buckets.VOLUME, first.buckets.get(Buckets.VOLUME)) || !first.vote, "同一訊號同一分類不能再投票");
+        Signal dup = new Signal();
+        dup.stockCode = first.stockCode;
+        dup.signalDate = first.signalDate;
+        check(store.insertIfAbsent(dup) == first, "同股票同日不會建立第二筆訊號");
+        eq(n, store.allSignals().size(), "插入重複後筆數不變");
+    }
+
+    // ---------- Threads 發文（用本機假伺服器，不會連到真的 Threads）----------
+    static void publisher() throws Exception {
+        section("Threads 發文與去重");
+        AtomicInteger creates = new AtomicInteger(), publishes = new AtomicInteger(), failNext = new AtomicInteger(0);
+        List<String> bodies = Collections.synchronizedList(new ArrayList<>());
+        HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        srv.createContext("/", ex -> {
+            String path = ex.getRequestURI().getPath();
+            String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            String resp;
+            int code = 200;
+            if (path.endsWith("/threads")) {
+                bodies.add(java.net.URLDecoder.decode(body, StandardCharsets.UTF_8));
+                if (failNext.get() > 0 && creates.get() == failNext.get()) { failNext.set(0); code = 500; resp = "{\"error\":\"boom\"}"; }
+                else resp = "{\"id\":\"C" + creates.incrementAndGet() + "\"}";
+            } else if (path.endsWith("/threads_publish")) resp = "{\"id\":\"P" + publishes.incrementAndGet() + "\"}";
+            else if (path.endsWith("/refresh_access_token")) resp = "{\"access_token\":\"NEWTOKEN\",\"token_type\":\"bearer\",\"expires_in\":5184000}";
+            else { code = 404; resp = "{}"; }
+            byte[] b = resp.getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(code, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        srv.start();
+        try {
+            String base = "http://127.0.0.1:" + srv.getAddress().getPort();
+            HttpThreadsClient api = new HttpThreadsClient(base, "U1", "TOKEN");
+            InMemoryPostLedger ledger = new InMemoryPostLedger();
+            ThreadsPublisher pub = new ThreadsPublisher(api, ledger);
+            LocalDate day = LocalDate.of(2026, 11, 27);
+            List<String> posts = List.of("主文：今日戰報 價格 +1.23%", "留言一", "留言二");
+
+            failNext.set(1);                                            // 第 1 則成功後，第 2 次建立 container 失敗
+            boolean threw = false;
+            try { pub.publishDay(day, posts); } catch (ThreadsException e) { threw = true; }
+            check(threw, "第 2 則失敗時拋出例外");
+            eq(1, publishes.get(), "失敗前只發出 1 則");
+            eq(2, pub.publishDay(day, posts), "重跑只補發剩下 2 則");
+            eq(3, publishes.get(), "總共 3 則，沒有重複");
+            eq(0, pub.publishDay(day, posts), "再重跑一次不會再發");
+            eq(3, publishes.get(), "仍然 3 則");
+            check(bodies.stream().anyMatch(b -> b.contains("reply_to_id=P1")), "留言有回覆到主文 P1");
+            check(bodies.stream().noneMatch(b -> b.contains("text=主文") && b.contains("reply_to_id")), "主文本身不是回覆");
+            check(bodies.get(0).contains("text=主文：今日戰報 價格 +1.23%"), "中文與符號沒有被破壞");
+            eq("NEWTOKEN", api.refreshToken(), "刷新 token");
+            eq("NEWTOKEN", api.currentToken(), "刷新後客戶端改用新 token");
+        } finally {
+            srv.stop(0);
+        }
+    }
+
+    // ---------- 排程 ----------
+    static void scheduler() {
+        section("排程時間計算");
+        ZoneId tz = DailyScheduler.TAIPEI;
+        Clock at1200 = Clock.fixed(ZonedDateTime.of(2026, 11, 27, 12, 0, 0, 0, tz).toInstant(), tz);
+        eq(Duration.ofHours(1), DailyScheduler.delayUntilNext(at1200, LocalTime.of(13, 0)), "12:00 → 13:00 還有 1 小時");
+        eq(Duration.ofHours(23), DailyScheduler.delayUntilNext(at1200, LocalTime.of(11, 0)), "已過 11:00 → 明天");
+        Clock at1300 = Clock.fixed(ZonedDateTime.of(2026, 11, 27, 13, 0, 0, 0, tz).toInstant(), tz);
+        eq(Duration.ofHours(24), DailyScheduler.delayUntilNext(at1300, LocalTime.of(13, 0)), "剛好 13:00 → 明天，不重複觸發");
+    }
+}

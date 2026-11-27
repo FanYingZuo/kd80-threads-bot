@@ -1,0 +1,26 @@
+# 編譯產物
+target/
+out/
+testout/
+*.class
+*.jar
+
+# 密鑰與本機設定
+.env
+.env.*
+*.env
+application-local.*
+application-secret.*
+*.pem
+*.key
+*.p12
+*.jks
+
+# log、IDE、系統檔
+*.log
+.idea/
+.vscode/
+*.iml
+.github/modernize/
+.DS_Store
+Thumbs.db

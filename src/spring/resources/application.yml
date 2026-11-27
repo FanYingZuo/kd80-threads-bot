@@ -1,0 +1,14 @@
+kd80:
+  csv: ${KD80_CSV:fixtures/bars_4.csv}      # 暫時用模擬資料；接上真實資料來源後移除
+  research-start-index: 60
+  report-time: "14:30"                      # 盤後產生並發文（台北時間）
+  threads:
+    base-url: https://graph.threads.net
+    user-id: ${THREADS_USER_ID:}
+    token: ${THREADS_TOKEN:}
+    dry-run: true                           # true = 只印出貼文、不真的發；確認無誤再改 false
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:mysql://localhost:3306/kd80?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Taipei}
+    username: ${DB_USER:kd80}
+    password: ${DB_PASSWORD:}
