@@ -5,6 +5,10 @@ import com.kd80.indicator.Buckets;
 import com.kd80.indicator.KdCalculator;
 import com.kd80.indicator.KdValue;
 import com.kd80.market.TwseDaily;
+import com.kd80.domain.Bar;
+import com.kd80.domain.Snapshot;
+import com.kd80.domain.StockInfo;
+import com.kd80.pipeline.MarketDataSource;
 import com.kd80.pipeline.CsvMarketData;
 import com.kd80.pipeline.ResearchPipeline;
 import com.kd80.publish.*;
@@ -54,6 +58,7 @@ public final class TestRunner {
         publisher();
         scheduler();
         twseDaily();
+        quoteRules(fx);
         System.out.println("\n通過 " + passed + "　失敗 " + failed);
         System.exit(failed == 0 ? 0 : 1);
     }
@@ -210,6 +215,84 @@ public final class TestRunner {
         StringBuilder sb = new StringBuilder(store.events().size() + " " + store.tally());
         for (Signal s : store.allSignals()) sb.append(' ').append(s.id).append(s.status);
         return sb.toString();
+    }
+
+    // ---------- 候選股票篩選與盤中時段 ----------
+    static void quoteRules(String fx) throws Exception {
+        section("候選股票篩選與盤中查詢時段");
+        int wrong = 0, skipped = 0;
+        for (int i = 0; i <= 10000; i++) {
+            double prev = i / 100.0;
+            for (int rsv = -1; rsv <= 100; rsv++) {                 // -1 代表最高等於最低
+                KdValue v = rsv < 0 ? KdCalculator.next(prev, 50, 10, 10, 10) : KdCalculator.next(prev, 50, 100, 0, rsv);
+                for (boolean locked : new boolean[]{false, true}) {
+                    if (TriggerRule.needsQuote(locked, prev)) continue;
+                    skipped++;
+                    for (boolean liquid : new boolean[]{false, true}) {
+                        Action act = TriggerRule.decide(locked, v.k(), liquid);
+                        if (act != Action.NOTHING && act != Action.STAY_LOCKED) wrong++;
+                    }
+                }
+            }
+        }
+        check(skipped > 0, "有被篩掉的情況");
+        eq(0, wrong, "被篩掉的股票不可能觸發、鎖定或解鎖");
+        check(TriggerRule.needsQuote(false, 70) && !TriggerRule.needsQuote(false, 69.99), "未鎖定邊界 70");
+        check(TriggerRule.needsQuote(true, 75) && !TriggerRule.needsQuote(true, 75.01), "已鎖定邊界 75");
+
+        long queried = 0, all = 0;
+        int maxPerDay = 0;
+        for (int seed = 1; seed <= 8; seed++) {
+            CsvMarketData src = new CsvMarketData(Path.of(fx, "bars_" + seed + ".csv"));
+            List<String> asked = new ArrayList<>();
+            InMemorySignalStore store = new InMemorySignalStore();
+            LocalDate start = src.tradingDays().get(60);
+            ResearchPipeline pipe = new ResearchPipeline(quoting(src, null, asked), store, start);
+            for (LocalDate d : src.tradingDays()) {
+                pipe.warmUp(d);
+                Set<String> expect = new HashSet<>();
+                pipe.candidates().forEach(s -> expect.add(s.code()));
+                asked.clear();
+                pipe.runDay(d);
+                if (d.isBefore(start)) continue;
+                // 停牌股可能列在候選裡（盤前不知道會停牌），但流程不會向來源查
+                src.stocks().forEach(s -> { if (src.bar(s.code(), d).isEmpty()) expect.remove(s.code()); });
+                eq(expect, new HashSet<>(asked), "seed " + seed + " " + d + " 查詢的股票 = 候選股票");
+                eq(expect.size(), asked.size(), "seed " + seed + " " + d + " 每檔只查一次");
+                queried += asked.size();
+                all += src.stocks().size();
+                maxPerDay = Math.max(maxPerDay, asked.size());
+            }
+        }
+        System.out.println("  模擬資料：查詢 " + queried + " / " + all + " 檔次，單日最多 " + maxPerDay + " 檔");
+
+        int normal = signalsWithQuoteAt(fx, LocalTime.of(13, 0));
+        check(normal > 0, "13:00 查到有訊號");
+        eq(normal, signalsWithQuoteAt(fx, LocalTime.of(13, 24, 59)), "13:24:59 仍在時段內");
+        eq(0, signalsWithQuoteAt(fx, LocalTime.of(12, 59, 59)), "13:00 前查的不算");
+        eq(0, signalsWithQuoteAt(fx, LocalTime.of(13, 25)), "13:25 起不算");
+        eq(0, signalsWithQuoteAt(fx, LocalTime.of(13, 30)), "收盤的價格不算");
+    }
+
+    /** 包裝資料來源：記下被查詢的股票；at 不是 null 時把查詢時間改成 at。 */
+    static MarketDataSource quoting(MarketDataSource in, LocalTime at, List<String> asked) {
+        return new MarketDataSource() {
+            public List<LocalDate> tradingDays() { return in.tradingDays(); }
+            public List<StockInfo> stocks() { return in.stocks(); }
+            public Optional<Bar> bar(String code, LocalDate day) { return in.bar(code, day); }
+            public Optional<Snapshot> snapshot(String code, LocalDate day) {
+                asked.add(code);
+                return in.snapshot(code, day).map(q -> at == null ? q
+                        : new Snapshot(q.open(), q.high(), q.low(), q.price(), q.volume(), at));
+            }
+        };
+    }
+
+    static int signalsWithQuoteAt(String fx, LocalTime at) throws Exception {
+        CsvMarketData src = new CsvMarketData(Path.of(fx, "bars_1.csv"));
+        InMemorySignalStore store = new InMemorySignalStore();
+        new ResearchPipeline(quoting(src, at, new ArrayList<>()), store, src.tradingDays().get(60)).runAll();
+        return store.allSignals().size();
     }
 
     // ---------- 證交所日K解析（資料是仿照官方格式手寫的）----------

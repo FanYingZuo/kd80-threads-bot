@@ -34,7 +34,8 @@ CREATE TABLE daily_bars (
   FOREIGN KEY (stock_id) REFERENCES stocks(id)
 );
 
--- 13:00 快照（原始資料）。過了 13:00 就補不回來，缺漏記在 data_issues。
+-- 盤中查詢結果（原始資料；名稱沿用 1300）。事後補不回來，缺漏記在 data_issues。
+-- calc_version v2 起，signals 的 *_1300 欄位是 13:00～13:25 查詢當下的值。
 CREATE TABLE snapshots_1300 (
   id            BIGINT AUTO_INCREMENT PRIMARY KEY,
   stock_id      BIGINT NOT NULL,
@@ -44,8 +45,8 @@ CREATE TABLE snapshots_1300 (
   low_price     DECIMAL(12,2) NOT NULL,
   last_price    DECIMAL(12,2) NOT NULL,
   volume        BIGINT NOT NULL,
-  market_time   TIME   NOT NULL COMMENT '行情資料實際時間，必須 ≤ 13:00:00（TIME-002）',
-  fetched_at    DATETIME NOT NULL COMMENT '系統實際抓取時間',
+  market_time   TIME   NOT NULL COMMENT '行情資料實際時間（最後成交可能早於 13:00）',
+  fetched_at    DATETIME NOT NULL COMMENT '系統實際查詢時間，必須在 13:00（含）～13:25（不含）',
   source        VARCHAR(30) NOT NULL,
   UNIQUE KEY uq_snap (stock_id, trade_date),
   FOREIGN KEY (stock_id) REFERENCES stocks(id)
@@ -85,7 +86,7 @@ CREATE TABLE signals (
   rsv_1300      DOUBLE NULL,
   price_1300    DECIMAL(12,2) NOT NULL,
   close_price   DECIMAL(12,2) NOT NULL,
-  simulated_cost DOUBLE NOT NULL COMMENT '(13:00 價 + 收盤) / 2',
+  simulated_cost DOUBLE NOT NULL COMMENT '(盤中查詢價 + 收盤) / 2',
   k_close       DOUBLE NOT NULL COMMENT '收盤 K，貼文顯示用',
   chg_pct       DOUBLE NOT NULL,
   vol_chg_pct   DOUBLE NOT NULL COMMENT '當日量相對前一日，盤後資料，只用於報表',

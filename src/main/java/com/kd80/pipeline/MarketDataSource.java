@@ -18,6 +18,6 @@ public interface MarketDataSource {
     /** 當日官方日K；沒有 = 停牌或沒成交。 */
     Optional<Bar> bar(String stockCode, LocalDate day);
 
-    /** 13:00 快照；沒有 = 快照缺漏（過了 13:00 就補不回來）。 */
+    /** 盤中查詢結果（13:00～13:25）；沒有 = 缺漏（事後補不回來）。只會對候選股票呼叫。 */
     Optional<Snapshot> snapshot(String stockCode, LocalDate day);
 }

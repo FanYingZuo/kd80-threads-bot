@@ -2,6 +2,7 @@ package com.kd80.pipeline;
 
 import com.kd80.domain.*;
 import com.kd80.indicator.*;
+import com.kd80.signal.QuoteWindow;
 import com.kd80.signal.TriggerRule;
 import com.kd80.store.SignalStore;
 
@@ -11,7 +12,7 @@ import java.util.*;
 /**
  * 每日盤後流程。對每一個交易日、每一檔股票依序：
  * 1. 結算前一個交易日建立的訊號（隔日四項報酬 → 投票資格 → 投票）
- * 2. 用 13:00 快照判斷 KD → 鎖定／解鎖 → 建立訊號
+ * 2. 只對候選股票取盤中查詢結果（13:00～13:25）判斷 KD → 鎖定／解鎖 → 建立訊號
  * 3. 把今天的日K併入歷史，推進收盤 KD
  */
 public final class ResearchPipeline {
@@ -66,6 +67,20 @@ public final class ResearchPipeline {
 
     public boolean hasData(LocalDate day) { return dayIndex.containsKey(day); }
 
+    /**
+     * 今天盤中要查的股票，依代號排序（每天查詢順序固定）。
+     * 呼叫前必須已處理到前一個交易日（例如先 warmUp(今天)），否則前一日 K 不正確。
+     */
+    public List<StockInfo> candidates() {
+        List<StockInfo> out = new ArrayList<>();
+        for (StockInfo st : src.stocks()) {
+            StockState S = state(st);
+            if (S.hist.size() >= 60 && TriggerRule.needsQuote(store.isLocked(st.code()), S.closeK)) out.add(st);
+        }
+        out.sort(Comparator.comparing(StockInfo::code));
+        return out;
+    }
+
     private StockState state(StockInfo info) { return states.computeIfAbsent(info.code(), k -> new StockState()); }
 
     /** 收盤 KD：9 日視窗 = 前 8 根 + 今日。 */
@@ -105,12 +120,16 @@ public final class ResearchPipeline {
     }
 
     private void evaluate(StockInfo info, StockState S, LocalDate day, int idx, Bar b, KdValue closeNext) {
-        Optional<Snapshot> os = src.snapshot(info.code(), day);
-        if (os.isEmpty()) { store.log(day, info.code(), "MISSING_1300"); return; }   // 缺漏：當日不判斷
         if (S.hist.size() < 60) return;                                              // 歷史不足 60 日，尚未納入
+        boolean locked = store.isLocked(info.code());
+        if (!TriggerRule.needsQuote(locked, S.closeK)) return;                       // 今天不可能有變化，不查
+
+        Optional<Snapshot> os = src.snapshot(info.code(), day)
+                .filter(q -> QuoteWindow.contains(q.queriedAt()));
+        if (os.isEmpty()) { store.log(day, info.code(), "MISSING_1300"); return; }   // 沒查到或超出時段：當日不判斷
 
         Snapshot s = os.get();
-        // 13:00 KD：9 日視窗 = 前 8 根日K + 今日截至 13:00 的高低
+        // 盤中 KD：9 日視窗 = 前 8 根日K + 今日截至查詢當下的高低（收盤價不參與判斷）
         double hh = s.high(), ll = s.low();
         for (Bar x : S.hist.last(8)) { hh = Math.max(hh, x.high()); ll = Math.min(ll, x.low()); }
         KdValue kd = KdCalculator.next(S.closeK, S.closeD, hh, ll, s.price());
@@ -119,7 +138,6 @@ public final class ResearchPipeline {
         boolean liquid = last3.size() == 3;
         for (Bar x : last3) liquid &= x.volume() > TriggerRule.MIN_VOLUME_EXCLUSIVE;
 
-        boolean locked = store.isLocked(info.code());
         TriggerRule.Action a = TriggerRule.decide(locked, kd.k(), liquid);
         boolean after = TriggerRule.lockedAfter(locked, a);
         if (after != locked) store.setLocked(info.code(), after);

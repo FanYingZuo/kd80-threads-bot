@@ -15,10 +15,10 @@ public final class Signal {
     public String stockCode;
     public String stockName;
     public LocalDate signalDate;
-    public double k1300, d1300, rsv1300;    // 13:00 KD
+    public double k1300, d1300, rsv1300;    // 盤中查詢當下的 KD（欄位名稱沿用 1300）
     public double price1300;
     public double closePrice;
-    public double cost;                     // (13:00 價 + 收盤) ÷ 2
+    public double cost;                     // (盤中查詢價 + 收盤) ÷ 2
     public double kClose;                   // 收盤 K（貼文顯示用）
     public double chgPct;                   // 當日收盤相對前一日收盤
     public double volChgPct;                // 當日成交量相對前一日（盤後資料，只用於報表）

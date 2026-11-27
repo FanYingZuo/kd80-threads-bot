@@ -14,7 +14,7 @@ import java.util.function.Supplier;
  * 每個方法各自取一條連線、自動 commit；insertIfAbsent 內是一個交易。
  */
 public final class JdbcSignalStore implements SignalStore {
-    private static final String CALC_VERSION = "v1";
+    private static final String CALC_VERSION = "v2";   // v2：13:00～13:25 查詢一次（v1 是固定 13:00 快照）
     private final Supplier<Connection> connections;
 
     /** @param connections 每次呼叫回傳一條新連線（例如 DriverManager 或連線池），本類別負責關閉 */

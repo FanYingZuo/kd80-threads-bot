@@ -21,6 +21,19 @@ public final class TriggerRule {
         return Action.NOTHING;
     }
 
+    private static final double EPS = 1e-9;     // 浮點誤差：邊界值寧可多查
+
+    /**
+     * 盤中要不要查這檔：回傳 false 代表不論今天價格如何，鎖定狀態都不會變、也不會有訊號。
+     * 依據 K = ⅔×前K + ⅓×RSV 且 0 ≤ RSV ≤ 100（最高等於最低時 K = 前K，也在這個範圍內成立）：
+     * 未鎖定要 K ≥ 80，前 K 至少 70；已鎖定要 K ≤ 50，前 K 至多 75。
+     * 不看成交量：量不足的股票達到 80 仍然要鎖定。
+     */
+    public static boolean needsQuote(boolean locked, double prevCloseK) {
+        return locked ? prevCloseK <= K_UNLOCK * 3 / 2 + EPS
+                      : prevCloseK >= (K_TRIGGER * 3 - 100) / 2 - EPS;
+    }
+
     public static boolean lockedAfter(boolean before, Action a) {
         return switch (a) {
             case CREATE_SIGNAL, LOCK_WITHOUT_SIGNAL -> true;

@@ -3,6 +3,7 @@ package com.kd80.pipeline;
 import com.kd80.domain.Bar;
 import com.kd80.domain.Snapshot;
 import com.kd80.domain.StockInfo;
+import com.kd80.signal.QuoteWindow;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -30,7 +31,8 @@ public final class CsvMarketData implements MarketDataSource {
                 if (stocks.indexOf(stocks.get(0)) == Integer.parseInt(f[1])) days.add(d);
                 if (f[4].equals("0")) continue;
                 bars.put(code + "@" + d, new Bar(d, num(f[5]), num(f[6]), num(f[7]), num(f[8]), (long) num(f[9]), num(f[10]), num(f[11])));
-                if (f[12].equals("1")) snaps.put(code + "@" + d, new Snapshot(num(f[13]), num(f[14]), num(f[15]), num(f[16]), (long) num(f[17])));
+                if (f[12].equals("1")) snaps.put(code + "@" + d, new Snapshot(num(f[13]), num(f[14]), num(f[15]), num(f[16]), (long) num(f[17]),
+                        QuoteWindow.START));          // 模擬資料是 13:00 的值
             }
         }
     }
