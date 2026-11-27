@@ -14,7 +14,7 @@ import java.time.*;
 import java.util.*;
 
 /**
- * 富果行情 REST API v1.0（盤中報價、歷史日K）。依官方文件撰寫，尚未用真實 API Key 驗證。
+ * 富果行情 REST API v1.0（盤中報價、歷史日K）。依官方文件撰寫。
  * 免費方案：日內行情、歷史行情各 60 次/分鐘，這裡每類請求至少間隔 1.05 秒。
  * API Key 只放在 X-API-KEY 標頭，不寫進網址、log 或例外訊息。
  */
