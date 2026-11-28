@@ -5,8 +5,6 @@ import com.kd80.domain.StockInfo;
 import com.kd80.signal.QuoteWindow;
 
 import java.io.IOException;
-import java.time.DayOfWeek;
-import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -55,12 +53,5 @@ public final class IntradayScan {
         }
         List<String> rest = candidates.subList(next, candidates.size()).stream().map(StockInfo::code).toList();
         return new Summary(saved, noData, failed, rest, stopped);
-    }
-
-    /** day 之前最近的一個平日（不知道國定假日）。 */
-    public static LocalDate previousWeekday(LocalDate day) {
-        LocalDate d = day.minusDays(1);
-        while (d.getDayOfWeek() == DayOfWeek.SATURDAY || d.getDayOfWeek() == DayOfWeek.SUNDAY) d = d.minusDays(1);
-        return d;
     }
 }

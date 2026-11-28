@@ -1,6 +1,6 @@
 kd80:
   research-start-date: ${KD80_RESEARCH_START:}   # 研究起始日 yyyy-MM-dd（必填，開始後不要改）
-  report-time: "14:30"                      # 盤後產生並發文（台北時間）；執行前要先 collect 當天日K
+  after-close-time: "14:30"                 # 盤後工作開始時間（台北時間）；日K還沒更新會每 15 分鐘重試
   threads:
     base-url: https://graph.threads.net
     user-id: ${THREADS_USER_ID:}

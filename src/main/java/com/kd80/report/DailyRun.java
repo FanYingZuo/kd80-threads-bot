@@ -2,9 +2,9 @@ package com.kd80.report;
 
 import com.kd80.pipeline.MarketDataSource;
 import com.kd80.pipeline.ResearchPipeline;
+import com.kd80.scheduler.TradingCalendar;
 import com.kd80.store.SignalStore;
 
-import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -17,16 +17,17 @@ public final class DailyRun {
     /**
      * @param src           必須包含 day 當天（含）以前的日K，不可包含之後的
      * @param researchStart 研究起始日，這天之前只暖機。決定第幾天的編號，開始後不要改
-     * @param allowGap      前一個平日沒有日K時仍然執行（只用在那天是休市日）
+     * @param allowGap      前一個交易日沒有日K時仍然執行（只用在那天臨時停市、休市表沒有）
      * @throws IllegalStateException 不能安全執行時；此時 store 完全沒有被修改
      */
-    public static List<String> run(MarketDataSource src, SignalStore store, LocalDate researchStart, LocalDate day, boolean allowGap) {
+    public static List<String> run(MarketDataSource src, SignalStore store, TradingCalendar calendar,
+                                   LocalDate researchStart, LocalDate day, boolean allowGap) {
         List<LocalDate> days = src.tradingDays();
         if (day.isBefore(researchStart)) throw new IllegalStateException(day + " 早於研究起始日 " + researchStart);
         int idx = days.indexOf(day);
         if (idx < 0) throw new IllegalStateException(day + " 沒有日K，請先執行 collect");
         if (idx != days.size() - 1) throw new IllegalStateException("行情包含 " + day + " 之後的資料");
-        LocalDate expected = previousWeekday(day);
+        LocalDate expected = calendar.previousTradingDay(day);
         if (!allowGap && (idx == 0 || days.get(idx - 1).isBefore(expected)))
             throw new IllegalStateException("缺 " + expected + " 的日K，請先補齊；如果那天休市，要允許缺日");
         LocalDate later = latestProcessed(store);
@@ -54,11 +55,5 @@ public final class DailyRun {
         }
         for (var s : store.allSignals()) if (max == null || s.signalDate.isAfter(max)) max = s.signalDate;
         return max;
-    }
-
-    private static LocalDate previousWeekday(LocalDate d) {
-        LocalDate p = d.minusDays(1);
-        while (p.getDayOfWeek() == DayOfWeek.SATURDAY || p.getDayOfWeek() == DayOfWeek.SUNDAY) p = p.minusDays(1);
-        return p;
     }
 }

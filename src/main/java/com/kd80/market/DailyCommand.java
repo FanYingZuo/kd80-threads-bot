@@ -1,6 +1,7 @@
 package com.kd80.market;
 
 import com.kd80.report.DailyRun;
+import com.kd80.scheduler.TradingCalendar;
 import com.kd80.store.JdbcSignalStore;
 
 import java.sql.Connection;
@@ -45,7 +46,7 @@ public final class DailyCommand {
                 catch (SQLException e) { throw new IllegalStateException("資料庫錯誤：" + e.getMessage(), e); }
             });
             JdbcMarketData data = new JdbcMarketData(c, day.plusDays(1));
-            DailyRun.run(data, store, start, day, allowGap).forEach(p -> System.out.println("[dry-run]\n" + p + "\n"));
+            DailyRun.run(data, store, TradingCalendar.taiwan(), start, day, allowGap).forEach(p -> System.out.println("[dry-run]\n" + p + "\n"));
             return 0;
         } catch (SQLException | IllegalStateException e) {
             System.err.println("執行失敗：" + e.getMessage());

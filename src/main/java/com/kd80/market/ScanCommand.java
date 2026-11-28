@@ -25,7 +25,7 @@ import java.util.stream.Collectors;
  * 盤中查詢候選股票，結果存進 snapshots_1300 後結束。只存行情，不建訊號、不改鎖定狀態。
  * 用法：java -jar target/kd80-0.1.0.jar scan [--list] [--allow-gap]
  *   --list      只列出今天的候選股票，不查富果、不寫資料庫（任何時間都能跑）
- *   --allow-gap 最新日K不是前一個平日時仍然執行（只用在前一個平日是休市日）
+ *   --allow-gap 最新日K不是前一個交易日時仍然執行（只用在那天臨時停市、休市表沒有）
  * 13:00 前執行會等到 13:00。環境變數 FUGLE_API_KEY、DB_USER、DB_PASSWORD，可選 DB_URL。研究開始前還需要 KD80_RESEARCH_START。
  */
 public final class ScanCommand {
@@ -40,13 +40,14 @@ public final class ScanCommand {
         ZoneId taipei = ZoneId.of("Asia/Taipei");
         LocalDate today = LocalDate.now(taipei);
         String key = System.getenv("FUGLE_API_KEY");
+        TradingCalendar calendar = TradingCalendar.taiwan();
         if (!listOnly) {
             if (key == null || key.isBlank()) {
                 System.err.println("沒有讀到環境變數 FUGLE_API_KEY（設定後要重開終端機）");
                 return 1;
             }
-            if (!TradingCalendar.weekdaysOnly().isTradingDay(today)) {
-                System.err.println(today + " 是週末，不查詢");
+            if (!calendar.isTradingDay(today)) {
+                System.err.println(today + " 是休市日，不查詢");
                 return 1;
             }
             if (!LocalTime.now(taipei).isBefore(QuoteWindow.END)) {
@@ -63,7 +64,7 @@ public final class ScanCommand {
                 System.err.println("資料庫沒有日K，請先執行 collect 和 backfill");
                 return 1;
             }
-            LocalDate expected = IntradayScan.previousWeekday(today);
+            LocalDate expected = calendar.previousTradingDay(today);
             if (latest.get().isBefore(expected)) {
                 String msg = "最新日K是 " + latest.get() + "，缺 " + expected + "；前一日 K 值可能不正確";
                 if (!listOnly && !allowGap) {

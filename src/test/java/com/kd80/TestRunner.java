@@ -17,7 +17,8 @@ import com.kd80.report.DailyRun;
 import com.kd80.report.DayReport;
 import com.kd80.report.DayReportBuilder;
 import com.kd80.report.PostComposer;
-import com.kd80.scheduler.DailyScheduler;
+import com.kd80.scheduler.AutoRunner;
+import com.kd80.scheduler.TradingCalendar;
 import com.kd80.signal.TriggerRule;
 import com.kd80.signal.TriggerRule.Action;
 import com.kd80.store.InMemorySignalStore;
@@ -59,7 +60,8 @@ public final class TestRunner {
         restartRecovery(fx);
         dailyRun(fx);
         publisher();
-        scheduler();
+        tradingCalendar();
+        autoRunner();
         twseDaily();
         quoteRules(fx);
         fugle();
@@ -242,27 +244,27 @@ public final class TestRunner {
             if (d.isBefore(start)) continue;
             List<String> expected = PostComposer.compose(DayReportBuilder.build(continuousStore, d, continuous.dayNumber(d)));
             // 模擬資料的日期可能跳過平日，所以允許缺日
-            same &= expected.equals(DailyRun.run(until(full, d), store, start, d, true));
+            same &= expected.equals(DailyRun.run(until(full, d), store, TradingCalendar.weekdaysOnly(), start, d, true));
         }
         check(same, "每天重建流程的貼文和連續執行相同");
         check(!seeded.isEmpty(), "模擬資料推算出有鎖定的股票");
         lockSeeding();
         LocalDate last = days.get(days.size() - 1);
         String before = snapshot(store);
-        DailyRun.run(until(full, last), store, start, last, true);
+        DailyRun.run(until(full, last), store, TradingCalendar.weekdaysOnly(), start, last, true);
         eq(before, snapshot(store), "同一天重跑沒有副作用");
-        refused(() -> DailyRun.run(until(full, days.get(70)), store, start, days.get(70), true), "已處理較新的日子時拒絕回頭跑");
+        refused(() -> DailyRun.run(until(full, days.get(70)), store, TradingCalendar.weekdaysOnly(), start, days.get(70), true), "已處理較新的日子時拒絕回頭跑");
         eq(before, snapshot(store), "拒絕回頭跑時沒有寫入");
 
         InMemorySignalStore empty = new InMemorySignalStore();
-        refused(() -> DailyRun.run(full, empty, start, days.get(70), true), "行情包含之後的日子時拒絕");
-        refused(() -> DailyRun.run(until(full, last), empty, start, last.plusDays(1), true), "當天沒有日K時拒絕");
-        refused(() -> DailyRun.run(until(full, days.get(59)), empty, start, days.get(59), true), "早於研究起始日時拒絕");
+        refused(() -> DailyRun.run(full, empty, TradingCalendar.weekdaysOnly(), start, days.get(70), true), "行情包含之後的日子時拒絕");
+        refused(() -> DailyRun.run(until(full, last), empty, TradingCalendar.weekdaysOnly(), start, last.plusDays(1), true), "當天沒有日K時拒絕");
+        refused(() -> DailyRun.run(until(full, days.get(59)), empty, TradingCalendar.weekdaysOnly(), start, days.get(59), true), "早於研究起始日時拒絕");
         LocalDate monday = LocalDate.of(2026, 11, 23), friday = monday.minusDays(3), thursday = monday.minusDays(4);
-        refused(() -> DailyRun.run(calendarOnly(List.of(thursday, monday)), empty, thursday, monday, false), "缺前一個平日的日K時拒絕");
+        refused(() -> DailyRun.run(calendarOnly(List.of(thursday, monday)), empty, TradingCalendar.weekdaysOnly(), thursday, monday, false), "缺前一個平日的日K時拒絕");
         check(empty.events().isEmpty() && empty.allSignals().isEmpty(), "拒絕時沒有寫入");
-        check(!DailyRun.run(calendarOnly(List.of(thursday, monday)), empty, thursday, monday, true).isEmpty(), "允許缺日時照常執行");
-        check(!DailyRun.run(calendarOnly(List.of(friday, monday)), empty, friday, monday, false).isEmpty(), "跨週末不算缺日");
+        check(!DailyRun.run(calendarOnly(List.of(thursday, monday)), empty, TradingCalendar.weekdaysOnly(), thursday, monday, true).isEmpty(), "允許缺日時照常執行");
+        check(!DailyRun.run(calendarOnly(List.of(friday, monday)), empty, TradingCalendar.weekdaysOnly(), friday, monday, false).isEmpty(), "跨週末不算缺日");
     }
 
     /** 收盤都在最高點時 K 依序為 66.7、77.8、85.2；之後收在最低點為 56.8、37.9。 */
@@ -285,11 +287,11 @@ public final class TestRunner {
 
         InMemorySignalStore store = new InMemorySignalStore();
         LocalDate day = first.plusDays(3);
-        DailyRun.run(until(src, day), store, day, day, false);
+        DailyRun.run(until(src, day), store, TradingCalendar.weekdaysOnly(), day, day, false);
         check(store.isLocked("1111"), "第一次執行套用推算的鎖定");
         store.log(day, "1111", "MISSING_1300");
         store.setLocked("1111", false);                                   // 假設研究期間已經解鎖
-        DailyRun.run(until(src, day), store, day, day, false);
+        DailyRun.run(until(src, day), store, TradingCalendar.weekdaysOnly(), day, day, false);
         check(!store.isLocked("1111"), "已有紀錄後不再推算，不蓋掉實際狀態");
     }
 
@@ -572,9 +574,6 @@ public final class TestRunner {
                 sink, () -> LocalTime.of(13, 1));
         eq(com.kd80.market.Backfill.MAX_CONSECUTIVE_FAILURES, down.failed().size(), "連續失敗就停止");
         eq(4, down.notQueried().size(), "其餘列為沒查到");
-
-        eq(LocalDate.of(2026, 11, 26), com.kd80.market.IntradayScan.previousWeekday(LocalDate.of(2026, 11, 27)), "週五的前一個平日");
-        eq(LocalDate.of(2026, 11, 27), com.kd80.market.IntradayScan.previousWeekday(LocalDate.of(2026, 11, 30)), "週一的前一個平日是週五");
     }
 
     static int fugleStatus(java.util.concurrent.Callable<?> call) throws Exception {
@@ -736,13 +735,86 @@ public final class TestRunner {
     }
 
     // ---------- 排程 ----------
-    static void scheduler() {
-        section("排程時間計算");
-        ZoneId tz = DailyScheduler.TAIPEI;
-        Clock at1200 = Clock.fixed(ZonedDateTime.of(2026, 11, 27, 12, 0, 0, 0, tz).toInstant(), tz);
-        eq(Duration.ofHours(1), DailyScheduler.delayUntilNext(at1200, LocalTime.of(13, 0)), "12:00 → 13:00 還有 1 小時");
-        eq(Duration.ofHours(23), DailyScheduler.delayUntilNext(at1200, LocalTime.of(11, 0)), "已過 11:00 → 明天");
-        Clock at1300 = Clock.fixed(ZonedDateTime.of(2026, 11, 27, 13, 0, 0, 0, tz).toInstant(), tz);
-        eq(Duration.ofHours(24), DailyScheduler.delayUntilNext(at1300, LocalTime.of(13, 0)), "剛好 13:00 → 明天，不重複觸發");
+    static void tradingCalendar() throws Exception {
+        section("休市日曆");
+        TradingCalendar cal = TradingCalendar.parse(Files.readAllLines(Path.of("src/spring/resources/holidays.txt")));
+        check(!cal.isTradingDay(LocalDate.of(2026, 12, 25)), "12/25 休市");
+        check(!cal.isTradingDay(LocalDate.of(2026, 11, 28)), "週六休市");
+        check(cal.isTradingDay(LocalDate.of(2026, 11, 30)), "一般週一開市");
+        eq(LocalDate.of(2026, 11, 27), cal.previousTradingDay(LocalDate.of(2026, 11, 30)), "週一的前一個交易日是週五");
+        eq(LocalDate.of(2026, 12, 24), cal.previousTradingDay(LocalDate.of(2026, 12, 28)), "跨假日和週末");
+        eq(LocalDate.of(2027, 2, 1), cal.previousTradingDay(LocalDate.of(2027, 2, 11)), "跨春節連假");
+        check(cal.covers(2026) && cal.covers(2027) && !cal.covers(2028), "涵蓋年度");
+        eq(false, TradingCalendar.parse(List.of("# 註解", "", "2026-11-30 颱風假")).isTradingDay(LocalDate.of(2026, 11, 30)), "手動加的停市日");
+        try { TradingCalendar.parse(List.of("11/30")); check(false, "日期格式錯誤要丟例外"); }
+        catch (java.time.format.DateTimeParseException e) { check(true, ""); }
+    }
+
+    static void autoRunner() {
+        section("自動排程");
+        TradingCalendar cal = TradingCalendar.parse(List.of("2026-12-25 行憲紀念日"));
+        List<String> calls = new ArrayList<>();
+        boolean[] scanOk = {true}, closeOk = {true};
+        AutoRunner.Tasks tasks = new AutoRunner.Tasks() {
+            public boolean scan(LocalDate d) { calls.add("scan " + d); return scanOk[0]; }
+            public boolean afterClose(LocalDate d) { calls.add("close " + d); return closeOk[0]; }
+        };
+        LocalDate fri = LocalDate.of(2026, 11, 27), mon = LocalDate.of(2026, 11, 30), tue = mon.plusDays(1);
+
+        AutoRunner r = runner(cal, fri, tasks);
+        ticks(r, calls, fri.atTime(9, 0), "研究起始日當天早上：沒有要做的事");
+        ticks(r, calls, fri.atTime(12, 59, 59), "13:00 前不掃描");
+        ticks(r, calls, fri.atTime(13, 0), "13:00 掃描", "scan " + fri);
+        ticks(r, calls, fri.atTime(13, 10), "掃描完成後不重複");
+        ticks(r, calls, fri.atTime(14, 29), "14:30 前不做盤後工作");
+        ticks(r, calls, fri.atTime(14, 30), "14:30 盤後工作", "close " + fri);
+        ticks(r, calls, fri.atTime(20, 0), "完成後不重複");
+        ticks(r, calls, fri.plusDays(1).atTime(13, 5), "週六什麼都不做");
+        ticks(r, calls, mon.atTime(13, 0), "週一只掃描", "scan " + mon);
+
+        closeOk[0] = false;                                   // 官方資料還沒更新
+        ticks(r, calls, mon.atTime(14, 30), "資料還沒出來", "close " + mon);
+        ticks(r, calls, mon.atTime(14, 44, 59), "15 分鐘內不重試");
+        ticks(r, calls, mon.atTime(14, 45), "15 分鐘後重試", "close " + mon);
+        closeOk[0] = true;
+        ticks(r, calls, mon.atTime(18, 0), "更新後完成", "close " + mon);
+        ticks(r, calls, mon.atTime(19, 0), "完成後停止重試");
+
+        scanOk[0] = false;
+        ticks(r, calls, tue.atTime(13, 0), "掃描失敗", "scan " + tue);
+        ticks(r, calls, tue.atTime(13, 1, 59), "2 分鐘內不重試");
+        ticks(r, calls, tue.atTime(13, 2), "2 分鐘後重試", "scan " + tue);
+        ticks(r, calls, tue.atTime(13, 25), "13:25 起不再掃描");
+
+        scanOk[0] = true;
+        // 重啟（完成紀錄在記憶體）：先補盤後工作，再掃描
+        ticks(runner(cal, fri, tasks), calls, tue.atTime(13, 5), "重啟後先補前一日再掃描", "close " + mon, "scan " + tue);
+        ticks(runner(cal, fri, tasks), calls, fri.plusDays(1).atTime(10, 0), "週末啟動補跑週五", "close " + fri);
+        ticks(runner(cal, fri, tasks), calls, LocalDate.of(2026, 12, 25).atTime(13, 5), "假日不掃描，只補前一個交易日",
+                "close " + LocalDate.of(2026, 12, 24));
+        ticks(runner(cal, mon, tasks), calls, fri.atTime(15, 0), "研究起始日之前什麼都不做");
+
+        AutoRunner thrower = runner(cal, fri, new AutoRunner.Tasks() {
+            public boolean scan(LocalDate d) { calls.add("scan " + d); throw new IllegalStateException("斷線"); }
+            public boolean afterClose(LocalDate d) { calls.add("close " + d); throw new IllegalStateException("斷線"); }
+        });
+        ticks(thrower, calls, mon.atTime(13, 0), "盤後工作丟例外不影響掃描", "close " + fri, "scan " + mon);
+
+        List<String> logs = new ArrayList<>();
+        AutoRunner uncovered = new AutoRunner(cal, fri, LocalTime.of(13, 0), LocalTime.of(13, 25), LocalTime.of(14, 30), tasks, logs::add);
+        uncovered.tick(LocalDate.of(2028, 3, 4).atTime(10, 0));
+        uncovered.tick(LocalDate.of(2028, 3, 4).atTime(10, 1));
+        eq(1L, logs.stream().filter(l -> l.contains("休市表沒有 2028")).count(), "缺年度只警告一次");
+        calls.clear();
+    }
+
+    static AutoRunner runner(TradingCalendar cal, LocalDate start, AutoRunner.Tasks tasks) {
+        return new AutoRunner(cal, start, LocalTime.of(13, 0), LocalTime.of(13, 25), LocalTime.of(14, 30), tasks, m -> { });
+    }
+
+    static void ticks(AutoRunner r, List<String> calls, LocalDateTime at, String name, String... expected) {
+        calls.clear();
+        r.tick(at);
+        eq(List.of(expected), calls, name);
     }
 }

@@ -3,6 +3,7 @@ name: kd80
 services:
   db:
     image: mysql:8.0
+    restart: unless-stopped
     command: ["--character-set-server=utf8mb4", "--skip-character-set-client-handshake"]
     environment:
       TZ: Asia/Taipei
@@ -22,9 +23,10 @@ services:
       timeout: 5s
       retries: 40
 
-  # 用法：docker compose run --rm app collect | backfill [代號...] | scan [--list] | daily [日期] | fugle-check [代號]
-  app:
+  # 單次指令：docker compose run --rm app collect | backfill [代號...] | scan [--list] | daily [日期] | fugle-check [代號]
+  app: &app
     build: .
+    image: kd80-app              # 兩個服務共用同一個映像檔，避免只重建到其中一個
     profiles: [tools]
     depends_on:
       db:
@@ -33,8 +35,18 @@ services:
       DB_URL: jdbc:mysql://db:3306/kd80?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Taipei&allowPublicKeyRetrieval=true&useSSL=false
       DB_USER: kd80
       DB_PASSWORD: ${KD80_DB_PASSWORD}
-      KD80_RESEARCH_START: ${KD80_RESEARCH_START:-}   # 研究起始日，daily 和每日工作需要
+      KD80_RESEARCH_START: ${KD80_RESEARCH_START:-}   # 研究起始日，scan、daily、自動排程需要
       FUGLE_API_KEY: ${FUGLE_API_KEY:-}     # 從主機環境變數帶入，不寫進檔案
+
+  # 自動排程（長駐）：docker compose --profile auto up -d --build scheduler
+  # 看紀錄：docker compose --profile auto logs -f scheduler　停止：docker compose --profile auto stop scheduler
+  scheduler:
+    <<: *app
+    profiles: [auto]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
 
 volumes:
   db-data:
