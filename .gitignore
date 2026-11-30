@@ -24,3 +24,6 @@ application-secret.*
 .github/modernize/
 .DS_Store
 Thumbs.db
+
+# 本機儀表板輸出（含研究資料，不上傳）
+dashboard/index.html
