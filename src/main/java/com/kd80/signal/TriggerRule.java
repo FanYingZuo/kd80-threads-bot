@@ -5,7 +5,7 @@ public final class TriggerRule {
     private TriggerRule() { }
 
     public static final double K_TRIGGER = 80, K_UNLOCK = 50;
-    public static final long MIN_VOLUME_EXCLUSIVE = 1000;   // 張
+    public static final long MIN_VOLUME_EXCLUSIVE = 500;    // 張（前 3 日每日都要大於此值）
 
     public enum Action {
         NOTHING,              // 未鎖定、K 未達 80
