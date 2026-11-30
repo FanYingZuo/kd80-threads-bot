@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Set;
 
 /**
@@ -45,7 +46,7 @@ public final class CollectDaily {
                 HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();
                 Set<String> common = TwseDaily.commonStockCodes(fetch(http, COMPANIES));
                 requireEnough(common.size(), "上市普通股清單");
-                TwseDaily.Result day = TwseDaily.parse(fetch(http, QUOTES), common);
+                TwseDaily.Result day = latestQuotes(http, common, LocalDate.now(taipei));
                 requireEnough(day.rows().size(), "普通股行情");
                 JdbcBarStore.Saved s = store.save(c, day, LocalDateTime.now(taipei));
                 System.out.println("資料日期 " + day.date() + "：新增 " + s.inserted() + "、已存在 " + s.unchanged()
@@ -65,6 +66,31 @@ public final class CollectDaily {
             Thread.currentThread().interrupt();
             return 1;
         }
+    }
+
+    /**
+     * 先用 OpenAPI 的最新一天；若官網 MI_INDEX 已有更晚的交易日，改用它。
+     * 從今天往回找（最多 7 天），第一個比 OpenAPI 新而且有資料的日期就是要的。
+     * MI_INDEX 失敗時退回 OpenAPI 的結果，不讓整次收集失敗。
+     */
+    static TwseDaily.Result latestQuotes(HttpClient http, Set<String> common, LocalDate today) throws IOException, InterruptedException {
+        TwseDaily.Result openApi = TwseDaily.parse(fetch(http, QUOTES), common);
+        for (int back = 0; back < 7; back++) {
+            LocalDate d = today.minusDays(back);
+            if (!d.isAfter(openApi.date())) break;
+            try {
+                TwseIndexQuotes.Quotes q = TwseIndexQuotes.parse(
+                        fetch(http, String.format(TwseIndexQuotes.URL_FORMAT, d.format(DateTimeFormatter.BASIC_ISO_DATE))));
+                if (q == null || !q.date().equals(d)) continue;
+                TwseDaily.Result fromIndex = TwseDaily.parseRows(q.rows(), common, "TWSE_MI_INDEX");
+                System.out.println("OpenAPI 最新為 " + openApi.date() + "，改用證交所官網行情 " + d);
+                return fromIndex;
+            } catch (IOException | IllegalArgumentException e) {
+                System.out.println("證交所官網行情 " + d + " 讀取失敗，沿用 OpenAPI：" + e.getMessage());
+                break;
+            }
+        }
+        return openApi;
     }
 
     private static String fetch(HttpClient http, String url) throws IOException, InterruptedException {

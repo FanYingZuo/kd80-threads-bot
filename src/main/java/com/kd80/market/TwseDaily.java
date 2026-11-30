@@ -20,7 +20,7 @@ public final class TwseDaily {
     /** 沒有收進日K的普通股，type 是 data_issues.error_type。 */
     public record Issue(String code, String type, String detail) { }
 
-    public record Result(LocalDate date, List<Row> rows, List<Issue> issues) { }
+    public record Result(LocalDate date, List<Row> rows, List<Issue> issues, String source) { }
 
     public static Set<String> commonStockCodes(String companyJson) {
         Set<String> codes = new HashSet<>();
@@ -32,10 +32,15 @@ public final class TwseDaily {
     }
 
     public static Result parse(String quoteJson, Set<String> commonStocks) {
+        return parseRows(FlatJson.parse(quoteJson), commonStocks, "TWSE_OPENAPI");
+    }
+
+    /** 已整理成 OpenAPI 欄位名稱（Date、Code、OpeningPrice…）的行情列。 */
+    public static Result parseRows(List<Map<String, String>> quotes, Set<String> commonStocks, String source) {
         LocalDate date = null;
         List<Row> rows = new ArrayList<>();
         List<Issue> issues = new ArrayList<>();
-        for (Map<String, String> m : FlatJson.parse(quoteJson)) {
+        for (Map<String, String> m : quotes) {
             LocalDate d = rocDate(field(m, "Date"));
             if (date == null) date = d;
             else if (!date.equals(d)) throw new IllegalArgumentException("同一份行情出現兩個日期：" + date + "、" + d);
@@ -60,7 +65,7 @@ public final class TwseDaily {
             }
         }
         if (date == null) throw new IllegalArgumentException("行情回應是空的");
-        return new Result(date, rows, issues);
+        return new Result(date, rows, issues, source);
     }
 
     /** 民國日期 1151126 → 2026-11-26 */

@@ -12,7 +12,6 @@ import java.util.List;
 
 /** 寫入 stocks、daily_bars、data_issues。已存的日K是原始資料，不覆蓋；重跑同一天不會重複寫入。 */
 public final class JdbcBarStore {
-    private static final String SOURCE = "TWSE_OPENAPI";
 
     public record Saved(int inserted, int unchanged, int conflicts) { }
 
@@ -24,7 +23,7 @@ public final class JdbcBarStore {
             for (TwseDaily.Row r : day.rows()) {
                 long id = stockId(c, r);
                 String diff = compare(c, id, day.date(), r);
-                if (diff == null) { insert(c, id, day.date(), r, SOURCE, fetchedAt); inserted++; }
+                if (diff == null) { insert(c, id, day.date(), r, day.source(), fetchedAt); inserted++; }
                 else if (diff.isEmpty()) unchanged++;
                 else {
                     conflicts++;

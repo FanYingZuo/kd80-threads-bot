@@ -5,6 +5,7 @@ import com.kd80.indicator.Buckets;
 import com.kd80.indicator.KdCalculator;
 import com.kd80.indicator.KdValue;
 import com.kd80.market.TwseDaily;
+import com.kd80.market.TwseIndexQuotes;
 import com.kd80.market.FugleClient;
 import com.kd80.domain.Bar;
 import com.kd80.domain.Snapshot;
@@ -636,6 +637,22 @@ public final class TestRunner {
         check(rejects(() -> TwseDaily.parse("[" + quote("1151125", "1101", "1", "1", "1", "1", "1") + ","
                 + quote("1151126", "2330", "1", "1", "1", "1", "1") + "]", common)), "混到兩個日期要拒絕");
         check(rejects(() -> TwseDaily.parse("[" + quote("20261126", "1101", "1", "1", "1", "1", "1") + "]", common)), "日期格式改變要拒絕");
+
+        // 證交所官網 MI_INDEX 備援：只取個股表、去掉千分位、"--" 視為缺漏
+        String mi = "{\"stat\":\"OK\",\"date\":\"20261130\",\"tables\":["
+                + "{\"title\":\"指數\",\"fields\":[\"指數\",\"收盤指數\"],\"data\":[[\"發行量加權股價指數\",\"45,131.20\"]]},"
+                + "{\"title\":\"每日收盤行情\",\"fields\":[\"證券代號\",\"證券名稱\",\"成交股數\",\"開盤價\",\"最高價\",\"最低價\",\"收盤價\"],"
+                + "\"data\":[[\"1101\",\"台泥\",\"12,345,999\",\"30.10\",\"30.50\",\"29.90\",\"30.00\"],"
+                + "[\"2317\",\"鴻海\",\"2,000\",\"100\",\"101\",\"99\",\"--\"],"
+                + "[\"2330\",\"台積電\",\"2,000\",\"100\",\"101\",\"98\",\"99\"]]}]}";
+        TwseIndexQuotes.Quotes q = TwseIndexQuotes.parse(mi);
+        eq(LocalDate.of(2026, 11, 30), q.date(), "MI_INDEX 日期");
+        TwseDaily.Result mr = TwseDaily.parseRows(q.rows(), common, "TWSE_MI_INDEX");
+        eq(LocalDate.of(2026, 11, 30), mr.date(), "MI_INDEX 轉成 OpenAPI 欄位後日期正確");
+        eq(2, mr.rows().size(), "MI_INDEX：2317 收盤為 -- 記為缺漏，1101 與 2330 正常收");
+        eq(12345L, mr.rows().get(0).volume(), "MI_INDEX 千分位去掉後換算成張");
+        check(TwseIndexQuotes.parse("{\"stat\":\"很抱歉，沒有符合條件的資料!\"}") == null, "MI_INDEX 沒資料時回傳 null");
+        check(TwseIndexQuotes.parse("<html>error</html>") == null, "MI_INDEX 非 JSON 回傳 null");
     }
 
     static Map<String, List<String>> readPosts(Path f) throws Exception {
