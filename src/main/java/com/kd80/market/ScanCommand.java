@@ -10,6 +10,7 @@ import com.kd80.store.InMemorySignalStore;
 import com.kd80.store.JdbcSignalStore;
 import com.kd80.store.SignalStore;
 
+import java.io.IOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -17,6 +18,7 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
@@ -26,17 +28,22 @@ import java.util.stream.Collectors;
  * 用法：java -jar target/kd80-0.1.0.jar scan [--list] [--allow-gap]
  *   --list      只列出今天的候選股票，不查富果、不寫資料庫（任何時間都能跑）
  *   --allow-gap 最新日K不是前一個交易日時仍然執行（只用在那天臨時停市、休市表沒有）
+ *   --backfill  收盤後（13:25 之後）用 1 分K 回查今天候選股票的 13:00 盤中值，存進 snapshots_1300（source＝FUGLE_1M）。不建訊號、不改鎖定
  * 13:00 前執行會等到 13:00。環境變數 FUGLE_API_KEY、DB_USER、DB_PASSWORD，可選 DB_URL。研究開始前還需要 KD80_RESEARCH_START。
  */
 public final class ScanCommand {
     private ScanCommand() { }
 
     public static int run(List<String> args) {
-        if (!args.stream().allMatch(a -> a.equals("--list") || a.equals("--allow-gap"))) {
+        if (!args.stream().allMatch(a -> a.equals("--list") || a.equals("--allow-gap") || a.equals("--backfill"))) {
             System.err.println("不認得的參數：" + String.join(" ", args));
             return 1;
         }
-        boolean listOnly = args.contains("--list"), allowGap = args.contains("--allow-gap");
+        boolean listOnly = args.contains("--list"), allowGap = args.contains("--allow-gap"), backfill = args.contains("--backfill");
+        if (backfill && args.contains("--list")) {
+            System.err.println("--backfill 不能和 --list 一起用");
+            return 1;
+        }
         ZoneId taipei = ZoneId.of("Asia/Taipei");
         LocalDate today = LocalDate.now(taipei);
         String key = System.getenv("FUGLE_API_KEY");
@@ -50,7 +57,13 @@ public final class ScanCommand {
                 System.err.println(today + " 是休市日，不查詢");
                 return 1;
             }
-            if (!LocalTime.now(taipei).isBefore(QuoteWindow.END)) {
+            if (backfill) {
+                // 收盤後回查：分K 只能查今天，要等 13:25 後 13:00 那一分的資料才完整
+                if (LocalTime.now(taipei).isBefore(QuoteWindow.END)) {
+                    System.err.println("要到 " + QuoteWindow.END + " 之後才能回查 13:00 的盤中值");
+                    return 1;
+                }
+            } else if (!LocalTime.now(taipei).isBefore(QuoteWindow.END)) {
                 System.err.println("已經過了查詢時段（" + QuoteWindow.END + "），今天的盤中資料補不回來");
                 return 1;
             }
@@ -99,6 +112,8 @@ public final class ScanCommand {
             List<StockInfo> todo = candidates.stream().filter(s -> !data.hasSnapshot(s.code(), today)).toList();
             if (todo.size() < candidates.size()) System.out.println("其中 " + (candidates.size() - todo.size()) + " 檔今天已經查過，略過");
 
+            if (backfill) return backfill(c, today, todo, key);
+
             Duration wait = Duration.between(LocalTime.now(taipei), QuoteWindow.START);
             if (!wait.isNegative() && !wait.isZero()) {
                 System.out.println("等到 " + QuoteWindow.START + " 開始查詢（約 " + (wait.toMinutes() + 1) + " 分鐘）");
@@ -132,5 +147,36 @@ public final class ScanCommand {
             Thread.currentThread().interrupt();
             return 1;
         }
+    }
+
+    /**
+     * 收盤後回查：逐檔用 1 分K 取 13:00 的盤中值，存進 snapshots_1300（source＝FUGLE_1M）。
+     * 不等待時段、不建訊號。401／403 或連續失敗就停止，已存的保留，重跑會略過已存的。
+     */
+    private static int backfill(Connection c, LocalDate today, List<StockInfo> todo, String key)
+            throws SQLException, InterruptedException {
+        FugleClient api = new FugleClient(key);
+        int saved = 0, streak = 0;
+        List<String> noData = new ArrayList<>(), failed = new ArrayList<>();
+        String stopped = null;
+        for (StockInfo s : todo) {
+            try {
+                Optional<Snapshot> q = api.minuteSnapshotAt1300(s.code(), today);
+                streak = 0;
+                if (q.isEmpty()) noData.add(s.code());
+                else { JdbcMarketData.saveSnapshot(c, s.code(), today, q.get(), "FUGLE_1M"); saved++; }
+            } catch (IOException | IllegalArgumentException e) {
+                failed.add(s.code());
+                System.err.println(s.code() + " 回查失敗：" + e.getMessage());
+                int status = e instanceof FugleClient.FugleException f ? f.status : 0;
+                if (status == 401 || status == 403) { stopped = e.getMessage(); break; }
+                if (++streak >= Backfill.MAX_CONSECUTIVE_FAILURES) { stopped = "連續 " + streak + " 檔失敗"; break; }
+            }
+        }
+        System.out.println("回查完成：存下 " + saved + "、沒有 13:00 前的成交 " + noData.size() + "、失敗 " + failed.size()
+                + "、未處理 " + (todo.size() - saved - noData.size() - failed.size()));
+        if (!noData.isEmpty()) System.out.println("沒有 13:00 前成交：" + String.join(" ", noData));
+        if (stopped != null) System.err.println("提早停止：" + stopped);
+        return stopped == null && failed.isEmpty() ? 0 : 1;
     }
 }

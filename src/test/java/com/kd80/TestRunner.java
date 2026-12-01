@@ -479,6 +479,22 @@ public final class TestRunner {
             replies.add(new Object[]{404, "{}"});
             check(api.dailyBars("2330", LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 2)).isEmpty(), "查無資料回空清單");
             check(rejects(() -> uncheck(() -> api.dailyBars("2330", LocalDate.of(2025, 11, 27), LocalDate.of(2026, 11, 27)))), "滿一年要拒絕");
+            // 收盤後回查 13:00：1 分K，只取 13:00（含）以前；13:01 那根不採用
+            String candles = "{\"date\":\"2026-11-27\",\"symbol\":\"2330\",\"timeframe\":\"1\",\"data\":["
+                    + "{\"date\":\"2026-11-27T09:00:00.000+08:00\",\"open\":100,\"high\":102,\"low\":99,\"close\":101,\"volume\":5},"
+                    + "{\"date\":\"2026-11-27T12:59:00.000+08:00\",\"open\":101,\"high\":105,\"low\":100,\"close\":104,\"volume\":3},"
+                    + "{\"date\":\"2026-11-27T13:00:00.000+08:00\",\"open\":104,\"high\":104,\"low\":103,\"close\":103.5,\"volume\":2},"
+                    + "{\"date\":\"2026-11-27T13:01:00.000+08:00\",\"open\":103.5,\"high\":110,\"low\":103,\"close\":109,\"volume\":9}]}";
+            replies.add(new Object[]{200, candles});
+            Snapshot at1300 = api.minuteSnapshotAt1300("2330", LocalDate.of(2026, 11, 27)).orElseThrow();
+            eq(new Snapshot(100, 105, 99, 103.5, 10, LocalTime.of(13, 0)), at1300, "13:00 盤中值：開高低取 13:00 前、現價取 13:00 那根收盤");
+            check(requests.get(requests.size() - 1).equals("/v1.0/stock/intraday/candles/2330?timeframe=1&sort=asc"), "分K網址");
+            replies.add(new Object[]{200, candles.replace("2026-11-27", "2026-11-26")});
+            check(api.minuteSnapshotAt1300("2330", LocalDate.of(2026, 11, 27)).isEmpty(), "分K日期不是該天：不採用");
+            replies.add(new Object[]{200, "{\"date\":\"2026-11-27\",\"data\":[{\"date\":\"2026-11-27T13:01:00.000+08:00\",\"open\":104,\"high\":104,\"low\":103,\"close\":103.5,\"volume\":2}]}"});
+            check(api.minuteSnapshotAt1300("2330", LocalDate.of(2026, 11, 27)).isEmpty(), "13:00 前沒有成交：回空值");
+            replies.add(new Object[]{404, "{}"});
+            check(api.minuteSnapshotAt1300("2330", LocalDate.of(2026, 11, 27)).isEmpty(), "分K 404：回空值");
             check(rejects(() -> uncheck(() -> api.quote("../secret"))), "不合法代號要拒絕");
             check(rejects(() -> new FugleClient(" ")), "沒有金鑰要拒絕");
         } finally {

@@ -2,6 +2,7 @@ package com.kd80.market;
 
 import com.kd80.domain.Bar;
 import com.kd80.domain.Snapshot;
+import com.kd80.signal.QuoteWindow;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -77,6 +78,44 @@ public final class FugleClient {
             return Optional.of(new Snapshot(open, high, low, price, volume, LocalTime.ofInstant(r.sentAt, TAIPEI)));
         } catch (RuntimeException e) {
             throw new FugleException(0, symbol + " 報價回應看不懂：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 收盤後回查當天 13:00 的盤中值（用 1 分K）。文件沒有日期參數，只能查今天的資料，所以 day 必須是今天。
+     * 開高低＝09:00～13:00（含 13:00 那一分）的第一根開盤、最高、最低；現價＝13:00 以前最後一根的收盤；
+     * 量＝累積量（單位推論為張，同 quote）；queriedAt 固定為 13:00。
+     * 沒有 13:00 以前的成交、或回應不是 day 的資料，回傳空值。
+     */
+    public synchronized Optional<Snapshot> minuteSnapshotAt1300(String symbol, LocalDate day) throws IOException, InterruptedException {
+        Response r = get(Category.INTRADAY, "/intraday/candles/" + checkSymbol(symbol) + "?timeframe=1&sort=asc");
+        if (r.status == 404) return Optional.empty();
+        try {
+            Map<?, ?> m = object(r.body);
+            if (!LocalDate.parse(text(m, "date")).equals(day)) return Optional.empty();
+            if (!(m.get("data") instanceof List<?> data)) throw new IllegalArgumentException("缺少 data");
+            LocalDateTime cutoff = LocalDateTime.of(day, QuoteWindow.START);
+            double open = 0, high = Double.NEGATIVE_INFINITY, low = Double.POSITIVE_INFINITY, price = 0;
+            long volume = 0;
+            boolean any = false;
+            for (Object o : data) {
+                Map<?, ?> d = (Map<?, ?>) o;
+                LocalDateTime at = OffsetDateTime.parse(text(d, "date")).atZoneSameInstant(TAIPEI).toLocalDateTime();
+                if (!at.toLocalDate().equals(day)) throw new IllegalArgumentException("K線日期不是 " + day + "：" + at);
+                if (at.isAfter(cutoff)) continue;
+                double o1 = number(d, "open"), h1 = number(d, "high"), l1 = number(d, "low"), c1 = number(d, "close");
+                if (!any) open = o1;
+                high = Math.max(high, h1);
+                low = Math.min(low, l1);
+                price = c1;
+                volume += (long) number(d, "volume");
+                any = true;
+            }
+            if (!any) return Optional.empty();
+            checkPrices(open, high, low, price);
+            return Optional.of(new Snapshot(open, high, low, price, volume, QuoteWindow.START));
+        } catch (RuntimeException e) {
+            throw new FugleException(0, symbol + " 分K回應看不懂：" + e.getMessage());
         }
     }
 
