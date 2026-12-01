@@ -37,6 +37,8 @@ services:
       DB_PASSWORD: ${KD80_DB_PASSWORD}
       KD80_RESEARCH_START: ${KD80_RESEARCH_START:-}   # 研究起始日，scan、daily、自動排程需要
       FUGLE_API_KEY: ${FUGLE_API_KEY:-}     # 從主機環境變數帶入，不寫進檔案
+      THREADS_USER_ID: ${THREADS_USER_ID:-}  # 從主機環境變數帶入（Threads 發文用）
+      THREADS_TOKEN: ${THREADS_TOKEN:-}      # 從主機環境變數帶入，不寫進檔案
 
   # 自動排程（長駐）：docker compose --profile auto up -d --build scheduler
   # 看紀錄：docker compose --profile auto logs -f scheduler　停止：docker compose --profile auto stop scheduler

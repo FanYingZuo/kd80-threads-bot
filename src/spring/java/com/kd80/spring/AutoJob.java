@@ -3,6 +3,7 @@ package com.kd80.spring;
 import com.kd80.market.CollectDaily;
 import com.kd80.market.JdbcMarketData;
 import com.kd80.market.ScanCommand;
+import com.kd80.publish.ThreadsException;
 import com.kd80.publish.ThreadsPublisher;
 import com.kd80.report.DailyRun;
 import com.kd80.scheduler.AutoRunner;
@@ -23,7 +24,9 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 
 /** 自動排程的實際工作：盤中掃描；盤後收日K → 跑流程 → 組貼文 → 發文（dry-run 時只印出）。 */
@@ -39,6 +42,8 @@ public class AutoJob implements AutoRunner.Tasks {
     private final LocalDate researchStart;
     private final LocalTime afterCloseAt;
     private final boolean dryRun;
+    /** 流程已完成但還沒發出去的貼文（只在記憶體，重啟後不會重發）。 */
+    private final Map<LocalDate, List<String>> pendingPosts = new HashMap<>();
 
     public AutoJob(Supplier<Connection> connections, SignalStore store, ThreadsPublisher publisher,
                    @Value("${kd80.research-start-date}") String researchStart,
@@ -74,8 +79,13 @@ public class AutoJob implements AutoRunner.Tasks {
         try {
             // 程式重啟後記憶體的完成狀態會消失；已經跑過的日子不能再跑（會再次改動鎖定狀態）
             if (isDone(day)) {
-                log("盤後工作 " + day + " 已經完成過，略過");
-                return true;
+                // 流程已經跑完；只剩發文沒成功的話重試發文（不重跑流程）
+                List<String> pending = pendingPosts.get(day);
+                if (pending == null) {
+                    log("盤後工作 " + day + " 已經完成過，略過");
+                    return true;
+                }
+                return publish(day, pending);
             }
             if (barCount(day) < MIN_BARS) {
                 CollectDaily.run();
@@ -95,12 +105,29 @@ public class AutoJob implements AutoRunner.Tasks {
             }
             // 排程不允許缺日；臨時停市要先加進 holidays.txt
             List<String> posts = DailyRun.run(data, store, calendar, researchStart, day, false);
-            if (dryRun) posts.forEach(p -> System.out.println("[dry-run]\n" + p + "\n"));
-            else publisher.publishDay(day, posts);
+            // 流程一跑完就標記，發文失敗時不會重跑流程（重跑會再次改動鎖定狀態）
             markDone(day);
-            return true;
+            if (dryRun) {
+                posts.forEach(p -> System.out.println("[dry-run]\n" + p + "\n"));
+                return true;
+            }
+            pendingPosts.put(day, posts);
+            return publish(day, posts);
         } catch (Exception e) {
             throw new IllegalStateException(e.getMessage(), e);
+        }
+    }
+
+    /** 發文成功回傳 true；失敗回傳 false，之後重試（ThreadsPublisher 會記錄已發的，重試只補沒發的）。 */
+    private boolean publish(LocalDate day, List<String> posts) {
+        try {
+            int n = publisher.publishDay(day, posts);
+            pendingPosts.remove(day);
+            log("發文完成 " + day + "（新發 " + n + " 則）");
+            return true;
+        } catch (RuntimeException | ThreadsException e) {
+            log("發文失敗，稍後重試：" + e.getMessage());
+            return false;
         }
     }
 
