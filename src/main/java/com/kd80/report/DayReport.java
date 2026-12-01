@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.Map;
 
 public record DayReport(LocalDate date, int dayNumber, List<Pick> picks, int cumulativeSignals,
-                        List<Result> results, Map<String, Map<String, Integer>> tally, int winCount) {
+                        List<Result> results, Map<String, Map<String, Integer>> tally, int winCount, int settledSignals) {
 
     public record Pick(String name, String code, double chgPct, double cost, double kClose) { }
 

@@ -9,34 +9,40 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 把當日戰報組成 Threads 貼文串：第 1 則是主文（選股＋報酬），其餘是留言（統計，每 3 項一則）。
+ * 把當日戰報組成 Threads 貼文串：第 1 則是主文（日期、股數、選股、報酬），其餘是留言（統計，每 3 項一則）。
+ * 沒有資料的區塊（沒有選股、沒有昨日選股）整段不出現；統計即使是 0 也照常顯示。
  * 每則上限 500 字，放不下就自動往下拆。
  */
 public final class PostComposer {
-    public static final int LIMIT = 500;
     private static final String SP = "　";     // 全形空格
+    public static final int LIMIT = 500;
 
     private PostComposer() { }
 
     public static List<String> compose(DayReport r) {
+        String mmdd = r.date().toString().substring(5).replace('-', '/');
         List<String> blocks = new ArrayList<>();
-        if (r.picks().isEmpty()) blocks.add("今日無符合條件股票");
-        for (DayReport.Pick p : r.picks()) {
-            blocks.add("▍" + p.name() + " " + p.code() + "\n漲跌幅：" + signed(p.chgPct()) + "\n成本價：" + fix(p.cost(), 2)
-                    + "\nK值：" + fix(p.kClose(), 2));
+        if (!r.picks().isEmpty()) {
+            List<String> picks = new ArrayList<>();
+            for (DayReport.Pick p : r.picks()) {
+                picks.add("▍" + p.name() + " " + p.code() + "\n漲跌幅：" + signed(p.chgPct()) + "\n成本價：" + fix(p.cost(), 2)
+                        + "\nK值：" + fix(p.kClose(), 2));
+            }
+            blocks.add("今日選股\n\n" + String.join("\n\n", picks));
         }
-        blocks.add("報酬");
-        if (r.results().isEmpty()) blocks.add("昨日無選股");
-        for (DayReport.Result x : r.results()) {
-            String body = x.noTrade() ? "停牌，不計算報酬"
-                    : "開盤報酬率 " + signed(x.rOpen()) + "\n最高報酬率 " + signed(x.rHigh()) + (x.limit().isEmpty() ? "" : "（" + x.limit() + "）");
-            blocks.add("▍" + x.name() + " " + x.code() + "\n" + body);
+        if (!r.results().isEmpty()) {
+            List<String> results = new ArrayList<>();
+            for (DayReport.Result x : r.results()) {
+                String body = x.noTrade() ? "停牌，不計算報酬"
+                        : "開盤報酬率 " + signed(x.rOpen()) + "\n最高報酬率 " + signed(x.rHigh()) + (x.limit().isEmpty() ? "" : "（" + x.limit() + "）");
+                results.add("▍" + x.name() + " " + x.code() + "\n" + body);
+            }
+            blocks.add("報酬\n\n" + String.join("\n\n", results));
         }
 
         List<String> posts = new ArrayList<>();
-        String mmdd = r.date().toString().substring(5).replace('-', '/');
-        StringBuilder cur = new StringBuilder("今日戰報 " + mmdd + " Day(" + r.dayNumber() + ")\n\n股數：" + r.picks().size() + " / "
-                + r.cumulativeSignals() + "\n\n今日選股");
+        StringBuilder cur = new StringBuilder("今日戰報 " + mmdd + " DAY " + r.dayNumber() + "\n\n股數：" + r.picks().size() + " / "
+                + r.cumulativeSignals());
         for (String b : blocks) {
             if (len(cur + "\n\n" + b) > LIMIT) {
                 posts.add(cur.toString());
@@ -47,23 +53,25 @@ public final class PostComposer {
         }
         posts.add(cur.toString());
 
-        // 統計：每 3 項一則；某則超過上限時再往下拆
+        // 統計：每 3 個分類一則；某則超過上限時再往下拆。全部是 0 也要顯示。
         List<String> sections = new ArrayList<>();
         for (Map.Entry<String, String> e : Buckets.TITLES.entrySet()) {
             StringBuilder sb = new StringBuilder(e.getValue());
             Map<String, Integer> counts = r.tally().getOrDefault(e.getKey(), Map.of());
             for (Buckets.Bucket b : Buckets.ALL.get(e.getKey())) {
-                sb.append('\n').append(b.label()).append(SP).append(counts.getOrDefault(b.code(), 0));
+                sb.append('\n').append(statCount(counts.getOrDefault(b.code(), 0))).append(SP).append(b.label());
             }
             sections.add(sb.toString());
         }
+        String first = "統計（獲利交易 " + r.winCount() + " 筆，勝率 " + winRate(r) + "%）";
         List<List<String>> packs = new ArrayList<>();
         for (int i = 0; i < sections.size(); i += 3) {
             List<String> p = new ArrayList<>();
             for (String x : sections.subList(i, Math.min(i + 3, sections.size()))) {
                 List<String> trial = new ArrayList<>(p);
                 trial.add(x);
-                if (!p.isEmpty() && len("統計（獲利交易 000 筆）00/00\n\n" + String.join("\n\n", trial)) > LIMIT) {
+                String head = packs.isEmpty() ? first : "統計（續）";
+                if (!p.isEmpty() && len(head + "\n\n" + String.join("\n\n", trial)) > LIMIT) {
                     packs.add(p);
                     p = new ArrayList<>();
                 }
@@ -72,9 +80,23 @@ public final class PostComposer {
             packs.add(p);
         }
         for (int i = 0; i < packs.size(); i++) {
-            posts.add("統計（獲利交易 " + r.winCount() + " 筆） " + (i + 1) + "/" + packs.size() + "\n\n" + String.join("\n\n", packs.get(i)));
+            posts.add((i == 0 ? first : "統計（續）") + "\n\n" + String.join("\n\n", packs.get(i)));
         }
         return posts;
+    }
+
+    /** 勝率 = 獲利交易數 ÷ 已結算的選股數（隔日已結算、有成交），取到小數一位；沒有已結算的選股時為 0.0。 */
+    public static String winRate(DayReport r) {
+        if (r.settledSignals() == 0) return "0.0";
+        return fix(r.winCount() * 100.0 / r.settledSignals(), 1);
+    }
+
+    /** 次數用全形數字、靠左補全形空白到兩格；全形字等寬，各列的名稱才會對齊。 */
+    static String statCount(int n) {
+        StringBuilder sb = new StringBuilder();
+        for (char c : String.valueOf(n).toCharArray()) sb.append((char) (0xFF10 + (c - '0')));
+        while (sb.length() < 2) sb.insert(0, SP);
+        return sb.toString();
     }
 
     static int len(String t) { return t.codePointCount(0, t.length()); }

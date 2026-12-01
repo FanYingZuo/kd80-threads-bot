@@ -37,7 +37,13 @@ public final class ResearchPipeline {
         this.researchStart = dayIndex.get(researchStartDay);
     }
 
-    public int dayNumber(LocalDate day) { return dayIndex.get(day) - researchStart + 1; }
+    /** 戰報的日數從這天算為 DAY 1（和研究起始日分開；研究起始日之前的交易日不計入）。 */
+    public static final LocalDate REPORT_DAY_ONE = LocalDate.of(2026, 12, 1);
+
+    /** 從 REPORT_DAY_ONE 起算的交易日序號（含當天）；當天以前的日期回傳 0。 */
+    public int dayNumber(LocalDate day) {
+        return (int) days.stream().filter(d -> !d.isBefore(REPORT_DAY_ONE) && !d.isAfter(day)).count();
+    }
 
     public List<LocalDate> researchDays() { return days.subList(researchStart, days.size()); }
 
