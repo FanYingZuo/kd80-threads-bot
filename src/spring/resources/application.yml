@@ -5,7 +5,7 @@ kd80:
     base-url: https://graph.threads.net
     user-id: ${THREADS_USER_ID:}
     token: ${THREADS_TOKEN:}
-    dry-run: true                           # true = 只印出貼文、不真的發；設好 THREADS_USER_ID、THREADS_TOKEN 並確認後才改 false
+    dry-run: false                          # true = 只印出貼文、不真的發；目前為正式發文（需設好 THREADS_USER_ID、THREADS_TOKEN）
 spring:
   datasource:
     url: ${DB_URL:jdbc:mysql://localhost:3306/kd80?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Taipei}

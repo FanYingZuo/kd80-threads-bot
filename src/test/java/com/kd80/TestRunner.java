@@ -780,7 +780,7 @@ public final class TestRunner {
             String base = "http://127.0.0.1:" + srv.getAddress().getPort();
             HttpThreadsClient api = new HttpThreadsClient(base, "U1", "TOKEN");
             InMemoryPostLedger ledger = new InMemoryPostLedger();
-            ThreadsPublisher pub = new ThreadsPublisher(api, ledger);
+            ThreadsPublisher pub = new ThreadsPublisher(api, ledger, 0);     // 測試不等待
             LocalDate day = LocalDate.of(2026, 11, 27);
             List<String> posts = List.of("主文：今日戰報 價格 +1.23%", "留言一", "留言二");
 
@@ -793,7 +793,8 @@ public final class TestRunner {
             eq(3, publishes.get(), "總共 3 則，沒有重複");
             eq(0, pub.publishDay(day, posts), "再重跑一次不會再發");
             eq(3, publishes.get(), "仍然 3 則");
-            check(bodies.stream().anyMatch(b -> b.contains("reply_to_id=P1")), "留言有回覆到主文 P1");
+            check(bodies.stream().anyMatch(b -> b.contains("reply_to_id=P1")), "第 2 則回覆到主文 P1");
+            check(bodies.stream().anyMatch(b -> b.contains("reply_to_id=P2")), "第 3 則回覆到第 2 則 P2（串接，順序不會亂）");
             check(bodies.stream().noneMatch(b -> b.contains("text=主文") && b.contains("reply_to_id")), "主文本身不是回覆");
             check(bodies.get(0).contains("text=主文：今日戰報 價格 +1.23%"), "中文與符號沒有被破壞");
             eq("NEWTOKEN", api.refreshToken(), "刷新 token");
