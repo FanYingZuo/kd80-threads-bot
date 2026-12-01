@@ -238,12 +238,13 @@ public final class TestRunner {
         List<String> empty = PostComposer.compose(new DayReport(LocalDate.of(2026, 12, 1), 1, List.of(), 12, List.of(), Map.of(), 0, 0));
         eq("今日戰報 12/01 DAY 1\n\n股數：0 / 12", empty.get(0), "沒有選股時主文只剩標題與股數");
         check(empty.stream().noneMatch(p -> p.contains("無") || p.contains("報酬") || p.contains("今日選股")), "沒有資料的區塊整段不出現");
-        check(empty.stream().anyMatch(p -> p.contains("統計（獲利交易 0 筆，勝率 0.0%）")), "統計標題含勝率");
+        check(empty.stream().anyMatch(p -> p.contains("統計：累計交易 0 筆／獲利 0 筆，勝率 0%")), "統計標題含累計交易、獲利與勝率");
+        check(empty.stream().noneMatch(p -> p.contains("續")), "不出現「續」");
         check(empty.stream().anyMatch(p -> p.contains("　０　量減 50% 以上")), "0 值統計照常顯示");
         check(empty.stream().noneMatch(p -> p.contains("1/2") || p.contains("2/2")), "統計沒有分頁編號");
         List<String> withWins = PostComposer.compose(new DayReport(LocalDate.of(2026, 12, 1), 1, List.of(), 12, List.of(), Map.of(), 3, 12));
-        check(withWins.stream().anyMatch(p -> p.contains("統計（獲利交易 3 筆，勝率 25.0%）")), "勝率 = 獲利交易 ÷ 累計選股數");
-        eq("0.0", PostComposer.winRate(new DayReport(LocalDate.of(2026, 12, 1), 1, List.of(), 0, List.of(), Map.of(), 0, 0)), "沒有選股時勝率為 0.0");
+        check(withWins.stream().anyMatch(p -> p.contains("統計：累計交易 12 筆／獲利 3 筆，勝率 25%")), "勝率 = 獲利 ÷ 已結算交易");
+        eq("0", PostComposer.winRate(new DayReport(LocalDate.of(2026, 12, 1), 1, List.of(), 0, List.of(), Map.of(), 0, 0)), "沒有選股時勝率為 0.0");
         for (String p : empty) check(p.codePointCount(0, p.length()) <= 500, "每則不超過 500 字");
     }
 

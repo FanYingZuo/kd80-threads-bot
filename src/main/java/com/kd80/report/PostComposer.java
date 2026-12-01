@@ -46,7 +46,7 @@ public final class PostComposer {
         for (String b : blocks) {
             if (len(cur + "\n\n" + b) > LIMIT) {
                 posts.add(cur.toString());
-                cur = new StringBuilder("今日戰報（續）\n\n" + b);
+                cur = new StringBuilder(b);
             } else {
                 cur.append("\n\n").append(b);
             }
@@ -63,15 +63,15 @@ public final class PostComposer {
             }
             sections.add(sb.toString());
         }
-        String first = "統計（獲利交易 " + r.winCount() + " 筆，勝率 " + winRate(r) + "%）";
+        String first = "統計：累計交易 " + r.settledSignals() + " 筆／獲利 " + r.winCount() + " 筆，勝率 " + winRate(r) + "%";
         List<List<String>> packs = new ArrayList<>();
         for (int i = 0; i < sections.size(); i += 3) {
             List<String> p = new ArrayList<>();
             for (String x : sections.subList(i, Math.min(i + 3, sections.size()))) {
                 List<String> trial = new ArrayList<>(p);
                 trial.add(x);
-                String head = packs.isEmpty() ? first : "統計（續）";
-                if (!p.isEmpty() && len(head + "\n\n" + String.join("\n\n", trial)) > LIMIT) {
+                String head = packs.isEmpty() ? first + "\n\n" : "";
+                if (!p.isEmpty() && len(head + String.join("\n\n", trial)) > LIMIT) {
                     packs.add(p);
                     p = new ArrayList<>();
                 }
@@ -80,15 +80,16 @@ public final class PostComposer {
             packs.add(p);
         }
         for (int i = 0; i < packs.size(); i++) {
-            posts.add((i == 0 ? first : "統計（續）") + "\n\n" + String.join("\n\n", packs.get(i)));
+            posts.add((i == 0 ? first + "\n\n" : "") + String.join("\n\n", packs.get(i)));
         }
         return posts;
     }
 
-    /** 勝率 = 獲利交易數 ÷ 已結算的選股數（隔日已結算、有成交），取到小數一位；沒有已結算的選股時為 0.0。 */
+    /** 勝率 = 獲利交易數 ÷ 累計已結算交易數（隔日已結算、有成交），最多到小數一位，整數不顯示小數；沒有已結算的交易時為 0。 */
     public static String winRate(DayReport r) {
-        if (r.settledSignals() == 0) return "0.0";
-        return fix(r.winCount() * 100.0 / r.settledSignals(), 1);
+        if (r.settledSignals() == 0) return "0";
+        String s = fix(r.winCount() * 100.0 / r.settledSignals(), 1);
+        return s.endsWith(".0") ? s.substring(0, s.length() - 2) : s;
     }
 
     /** 次數用全形數字、靠左補全形空白到兩格；全形字等寬，各列的名稱才會對齊。 */
