@@ -149,27 +149,42 @@ public final class ResearchPipeline {
 
         Optional<Snapshot> os = src.snapshot(info.code(), day)
                 .filter(q -> QuoteWindow.contains(q.queriedAt()));
-        if (os.isEmpty()) { store.log(day, info.code(), "MISSING_1300"); return; }   // 沒查到或超出時段：當日不判斷
-
-        Snapshot s = os.get();
-        // 盤中 KD：9 日視窗 = 前 8 根日K + 今日截至查詢當下的高低（收盤價不參與判斷）
-        double hh = s.high(), ll = s.low();
-        for (Bar x : S.hist.last(8)) { hh = Math.max(hh, x.high()); ll = Math.min(ll, x.low()); }
-        KdValue kd = KdCalculator.next(S.closeK, S.closeD, hh, ll, s.price());
+        Snapshot s = os.orElse(null);
+        KdValue intraday = null;
+        if (s == null) store.log(day, info.code(), "MISSING_1300");                  // 沒有盤中值：建訊號只能靠收盤 K
+        else {
+            // 盤中 KD：9 日視窗 = 前 8 根日K + 今日截至查詢當下的高低（收盤價不參與判斷）
+            double hh = s.high(), ll = s.low();
+            for (Bar x : S.hist.last(8)) { hh = Math.max(hh, x.high()); ll = Math.min(ll, x.low()); }
+            intraday = KdCalculator.next(S.closeK, S.closeD, hh, ll, s.price());
+        }
+        // 解鎖只看盤中值；建訊號時盤中沒達到 80 也可以改用收盤 K（v4）
+        if (locked && intraday == null) return;
+        double k;
+        if (locked) k = intraday.k();                                                // 解鎖：盤中 K ≤ 60
+        else if (intraday != null && intraday.k() >= TriggerRule.K_TRIGGER) k = intraday.k();
+        else k = closeNext.k();                                                      // 盤中沒到 80，改看收盤 K
 
         List<Bar> last3 = S.hist.last(3);
         boolean liquid = last3.size() == 3;
         for (Bar x : last3) liquid &= x.volume() > TriggerRule.MIN_VOLUME_EXCLUSIVE;
 
-        TriggerRule.Action a = TriggerRule.decide(locked, kd.k(), liquid);
+        TriggerRule.Action a = TriggerRule.decide(locked, k, liquid);
         boolean after = TriggerRule.lockedAfter(locked, a);
         if (after != locked) store.setLocked(info.code(), after);
         if (a == TriggerRule.Action.UNLOCK) store.log(day, info.code(), "UNLOCK");
         if (a == TriggerRule.Action.LOCK_WITHOUT_SIGNAL) store.log(day, info.code(), "LOCK_NO_SIGNAL");
         if (a != TriggerRule.Action.CREATE_SIGNAL) return;
 
+        boolean fromClose = intraday == null || intraday.k() < TriggerRule.K_TRIGGER;
+        if (fromClose) store.log(day, info.code(), "CLOSE_TRIGGER");
+        // 沒有盤中值時，盤中欄位以收盤代替；成本價：有盤中值用 (盤中價＋收盤)÷2，沒有就用收盤
+        KdValue kd = intraday != null ? intraday : closeNext;
+        double price = s != null ? s.price() : b.close();
+        Snapshot ref = s != null ? s : new Snapshot(b.open(), b.high(), b.low(), b.close(), b.volume(), QuoteWindow.START);
+
         Bar y = S.hist.last(1).get(0);
-        IndicatorSnapshot ind = IndicatorCalculator.compute(S.hist, idx, s);
+        IndicatorSnapshot ind = IndicatorCalculator.compute(S.hist, idx, ref);
         Signal g = new Signal();
         g.stockCode = info.code();
         g.stockName = info.name();
@@ -177,14 +192,14 @@ public final class ResearchPipeline {
         g.k1300 = kd.k();
         g.d1300 = kd.d();
         g.rsv1300 = kd.rsv();
-        g.price1300 = s.price();
+        g.price1300 = price;
         g.closePrice = b.close();
-        g.cost = (s.price() + b.close()) / 2;                       // COST-001
+        g.cost = s != null ? (s.price() + b.close()) / 2 : b.close();   // COST-001（v4：無盤中值時用收盤）
         g.kClose = closeNext.k();
         g.chgPct = (b.close() / y.close() - 1) * 100;
         g.volChgPct = ((double) b.volume() / y.volume() - 1) * 100;
         g.indicators = ind;
-        double p = s.price();
+        double p = price;
         g.buckets.put(Buckets.VOLUME, Buckets.volume(g.volChgPct));
         g.buckets.put(Buckets.MA5_DAYS, Buckets.ma5Days(ind.ma5RiseDays()));
         g.buckets.put(Buckets.MA_POS, Buckets.maPosition(p, ind.ma5(), ind.ma20(), ind.ma60()));

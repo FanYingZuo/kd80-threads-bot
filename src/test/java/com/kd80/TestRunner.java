@@ -49,6 +49,9 @@ public final class TestRunner {
 
     static void section(String s) { System.out.println("● " + s); }
 
+    /** fixtures 裡的 posts_*／signals_* 是 v3 規則（解鎖 50、收盤 K 不建訊號）的 JS 模擬引擎輸出；v4 規則下不再比對。 */
+    static final boolean V3_FIXTURES = false;
+
     public static void main(String[] a) throws Exception {
         System.setOut(new PrintStream(System.out, true, StandardCharsets.UTF_8));
         String fx = a.length > 0 ? a[0] : "fixtures";
@@ -56,7 +59,7 @@ public final class TestRunner {
         kd();
         buckets();
         returns();
-        crossCheck(fx);
+        if (V3_FIXTURES) crossCheck(fx);
         idempotency(fx);
         restartRecovery(fx);
         dailyRun(fx);
@@ -89,8 +92,8 @@ public final class TestRunner {
         check(TriggerRule.lockedAfter(false, Action.LOCK_WITHOUT_SIGNAL), "量不足仍然鎖定");
         eq(Action.NOTHING, TriggerRule.decide(false, 79.99, true), "K=79.99 不觸發");
         eq(Action.CREATE_SIGNAL, TriggerRule.decide(false, 80, true), "K=80 觸發");
-        eq(Action.UNLOCK, TriggerRule.decide(true, 50, true), "K=50 解鎖");
-        eq(Action.STAY_LOCKED, TriggerRule.decide(true, 50.01, true), "K=50.01 維持鎖定");
+        eq(Action.UNLOCK, TriggerRule.decide(true, 60, true), "v4：K=60 解鎖");
+        eq(Action.STAY_LOCKED, TriggerRule.decide(true, 60.01, true), "v4：K=60.01 維持鎖定");
         eq(Action.STAY_LOCKED, TriggerRule.decide(true, 95, true), "鎖定中 K≥80 不重複建立");
     }
 
@@ -208,10 +211,10 @@ public final class TestRunner {
                 eq(before, snapshot(store), "seed " + seed + " " + d + " 暖機不得寫入");
                 pipe.runDay(d);
                 List<String> got = PostComposer.compose(DayReportBuilder.build(store, d, pipe.dayNumber(d)));
-                eq(expectedPosts.get(d.toString()), got, "seed " + seed + " " + d + " 重啟後貼文");
+                if (V3_FIXTURES) eq(expectedPosts.get(d.toString()), got, "seed " + seed + " " + d + " 重啟後貼文");
                 pipe.warmUp(d);                                                      // 重複暖機無副作用
             }
-            eq(Files.readAllLines(Path.of(fx, "signals_" + seed + ".csv")).size(), store.allSignals().size(),
+            if (V3_FIXTURES) eq(Files.readAllLines(Path.of(fx, "signals_" + seed + ".csv")).size(), store.allSignals().size(),
                     "seed " + seed + " 重啟後訊號筆數");
         }
         CsvMarketData src = new CsvMarketData(Path.of(fx, "bars_1.csv"));
@@ -283,7 +286,7 @@ public final class TestRunner {
         };
         eq(Set.of(), ResearchPipeline.lockedFromHistory(src, first.plusDays(2)), "K 未達 80：不鎖定");
         eq(Set.of("1111"), ResearchPipeline.lockedFromHistory(src, first.plusDays(3)), "K 達到 80：鎖定");
-        eq(Set.of("1111"), ResearchPipeline.lockedFromHistory(src, first.plusDays(4)), "K 掉到 56.8：維持鎖定");
+        eq(Set.of(), ResearchPipeline.lockedFromHistory(src, first.plusDays(4)), "v4：K 掉到 56.8 ≤ 60：解鎖");
         eq(Set.of(), ResearchPipeline.lockedFromHistory(src, first.plusDays(5)), "K 掉到 37.9：解鎖");
 
         InMemorySignalStore store = new InMemorySignalStore();
@@ -340,7 +343,7 @@ public final class TestRunner {
         check(skipped > 0, "有被篩掉的情況");
         eq(0, wrong, "被篩掉的股票不可能觸發、鎖定或解鎖");
         check(TriggerRule.needsQuote(false, 70) && !TriggerRule.needsQuote(false, 69.99), "未鎖定邊界 70");
-        check(TriggerRule.needsQuote(true, 75) && !TriggerRule.needsQuote(true, 75.01), "已鎖定邊界 75");
+        check(TriggerRule.needsQuote(true, 90) && !TriggerRule.needsQuote(true, 90.01), "v4：已鎖定邊界 90");
 
         long queried = 0, all = 0;
         int maxPerDay = 0;
@@ -371,9 +374,12 @@ public final class TestRunner {
         int normal = signalsWithQuoteAt(fx, LocalTime.of(13, 0));
         check(normal > 0, "13:00 查到有訊號");
         eq(normal, signalsWithQuoteAt(fx, LocalTime.of(13, 24, 59)), "13:24:59 仍在時段內");
-        eq(0, signalsWithQuoteAt(fx, LocalTime.of(12, 59, 59)), "13:00 前查的不算");
-        eq(0, signalsWithQuoteAt(fx, LocalTime.of(13, 25)), "13:25 起不算");
-        eq(0, signalsWithQuoteAt(fx, LocalTime.of(13, 30)), "收盤的價格不算");
+        // v4：時段外的盤中值不採用，結果等同完全沒有查到（收盤 K 仍可建訊號）
+        int none = signalsWithoutQuotes(fx);
+        check(none > 0, "v4：盤中沒有值時，收盤 K ≥ 80 仍可建訊號");
+        eq(none, signalsWithQuoteAt(fx, LocalTime.of(12, 59, 59)), "13:00 前查的不採用");
+        eq(none, signalsWithQuoteAt(fx, LocalTime.of(13, 25)), "13:25 起查的不採用");
+        eq(none, signalsWithQuoteAt(fx, LocalTime.of(13, 30)), "收盤後查的不採用");
     }
 
     /** 包裝資料來源：記下被查詢的股票；at 不是 null 時把查詢時間改成 at。 */
@@ -388,6 +394,19 @@ public final class TestRunner {
                         : new Snapshot(q.open(), q.high(), q.low(), q.price(), q.volume(), at));
             }
         };
+    }
+
+    static int signalsWithoutQuotes(String fx) throws Exception {
+        CsvMarketData src = new CsvMarketData(Path.of(fx, "bars_1.csv"));
+        MarketDataSource none = new MarketDataSource() {
+            public List<LocalDate> tradingDays() { return src.tradingDays(); }
+            public List<StockInfo> stocks() { return src.stocks(); }
+            public Optional<Bar> bar(String c, LocalDate d) { return src.bar(c, d); }
+            public Optional<Snapshot> snapshot(String c, LocalDate d) { return Optional.empty(); }
+        };
+        InMemorySignalStore store = new InMemorySignalStore();
+        new ResearchPipeline(none, store, src.tradingDays().get(60)).runAll();
+        return store.allSignals().size();
     }
 
     static int signalsWithQuoteAt(String fx, LocalTime at) throws Exception {

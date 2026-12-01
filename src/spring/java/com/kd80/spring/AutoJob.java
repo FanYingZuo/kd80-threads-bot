@@ -72,12 +72,22 @@ public class AutoJob implements AutoRunner.Tasks {
     /** 目標日的日K還沒進資料庫就先收一次；官方還沒更新時回傳 false，之後重試。 */
     @Override public boolean afterClose(LocalDate day) {
         try {
+            // 程式重啟後記憶體的完成狀態會消失；已經跑過的日子不能再跑（會再次改動鎖定狀態）
+            if (isDone(day)) {
+                log("盤後工作 " + day + " 已經完成過，略過");
+                return true;
+            }
             if (barCount(day) < MIN_BARS) {
                 CollectDaily.run();
                 if (barCount(day) < MIN_BARS) {
                     log("還沒有 " + day + " 的日K（官方可能尚未更新；如果已經被下一個交易日蓋掉，用 backfill 補）");
                     return false;
                 }
+            }
+            // 收盤後才能回查當天 13:00 的盤中值（電腦沒開、錯過 13:00 時用；已存的會略過）
+            if (day.equals(LocalDate.now(AutoRunner.TAIPEI))) {
+                int rc = ScanCommand.run(List.of("--backfill"));
+                if (rc != 0) log("13:00 盤中值回查沒有全部完成（代碼 " + rc + "），沒有的股票只用收盤 K 判斷");
             }
             JdbcMarketData data;
             try (Connection c = connections.get()) {
@@ -87,9 +97,34 @@ public class AutoJob implements AutoRunner.Tasks {
             List<String> posts = DailyRun.run(data, store, calendar, researchStart, day, false);
             if (dryRun) posts.forEach(p -> System.out.println("[dry-run]\n" + p + "\n"));
             else publisher.publishDay(day, posts);
+            markDone(day);
             return true;
         } catch (Exception e) {
             throw new IllegalStateException(e.getMessage(), e);
+        }
+    }
+
+    private boolean isDone(LocalDate day) throws SQLException {
+        try (Connection c = connections.get();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT COUNT(*) FROM job_runs WHERE job_name='daily' AND run_date=? AND status='DONE'")) {
+            ps.setDate(1, java.sql.Date.valueOf(day));
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1) > 0;
+            }
+        }
+    }
+
+    private void markDone(LocalDate day) {
+        try (Connection c = connections.get();
+             PreparedStatement ps = c.prepareStatement(
+                     "INSERT INTO job_runs(job_name,run_date,started_at,finished_at,status) VALUES('daily',?,NOW(),NOW(),'DONE') "
+                             + "ON DUPLICATE KEY UPDATE status='DONE', finished_at=NOW()")) {
+            ps.setDate(1, java.sql.Date.valueOf(day));
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("無法記錄盤後工作完成：" + e.getMessage(), e);
         }
     }
 
