@@ -115,6 +115,14 @@ public class AutoJob implements AutoRunner.Tasks {
         if (isDone(day)) {
             // 流程已經跑完；只剩發文沒成功的話重試發文（不重跑流程）
             List<String> pending = pendingPosts.get(day);
+            if (pending == null && !dryRun && !postDone(day)) {
+                // 程式重啟過，記憶體裡的貼文不見了：從資料庫重新組出來。已發的部分由發文紀錄略過，不會重複
+                try (Connection c = connections.get()) {
+                    pending = DailyRun.composePosts(new JdbcMarketData(c, day.plusDays(1)), store, researchStart, day);
+                }
+                LOG.info("{} 的流程已完成但沒有發文成功紀錄，從資料庫重新組出 {} 則貼文", day, pending.size());
+                pendingPosts.put(day, pending);
+            }
             if (pending == null) {
                 LOG.info("盤後工作 {} 已經完成過，略過", day);
                 return true;
@@ -224,11 +232,16 @@ public class AutoJob implements AutoRunner.Tasks {
         return root == e ? top : top + " ← " + root.getClass().getSimpleName() + ": " + root.getMessage();
     }
 
-    private boolean isDone(LocalDate day) throws SQLException {
+    private boolean isDone(LocalDate day) throws SQLException { return jobDone("daily", day); }
+
+    private boolean postDone(LocalDate day) throws SQLException { return jobDone("post", day); }
+
+    private boolean jobDone(String job, LocalDate day) throws SQLException {
         try (Connection c = connections.get();
              PreparedStatement ps = c.prepareStatement(
-                     "SELECT COUNT(*) FROM job_runs WHERE job_name='daily' AND run_date=? AND status='DONE'")) {
-            ps.setDate(1, java.sql.Date.valueOf(day));
+                     "SELECT COUNT(*) FROM job_runs WHERE job_name=? AND run_date=? AND status='DONE'")) {
+            ps.setString(1, job);
+            ps.setDate(2, java.sql.Date.valueOf(day));
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getInt(1) > 0;

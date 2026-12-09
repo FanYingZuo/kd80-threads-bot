@@ -286,10 +286,14 @@ public final class TestRunner {
         lockSeeding();
         LocalDate last = days.get(days.size() - 1);
         String before = snapshot(store);
-        DailyRun.run(until(full, last), store, TradingCalendar.weekdaysOnly(), start, last, true);
+        List<String> lastPosts = DailyRun.run(until(full, last), store, TradingCalendar.weekdaysOnly(), start, last, true);
         eq(before, snapshot(store), "同一天重跑沒有副作用");
         refused(() -> DailyRun.run(until(full, days.get(70)), store, TradingCalendar.weekdaysOnly(), start, days.get(70), true), "已處理較新的日子時拒絕回頭跑");
         eq(before, snapshot(store), "拒絕回頭跑時沒有寫入");
+        // 重啟後補發：從資料庫重新組出貼文
+        eq(lastPosts, DailyRun.composePosts(until(full, last), store, start, last), "重新組出的貼文和流程產生的完全相同");
+        eq(before, snapshot(store), "重新組貼文沒有寫入");
+        refused(() -> DailyRun.composePosts(until(full, days.get(70)), store, start, days.get(70)), "已處理較新的日子時拒絕重組舊貼文");
 
         InMemorySignalStore empty = new InMemorySignalStore();
         refused(() -> DailyRun.run(full, empty, TradingCalendar.weekdaysOnly(), start, days.get(70), true), "行情包含之後的日子時拒絕");
