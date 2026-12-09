@@ -66,6 +66,23 @@ def card(label, value, note=""):
             f"<div class='note'>{html.escape(note)}</div></div>")
 
 
+def report_preview():
+    """用唯讀的 report 指令組出最新戰報（含績效、對照組、出場時點、假設追蹤）。失敗時回傳說明，不中斷儀表板。"""
+    root = os.path.dirname(HERE)
+    try:
+        p = subprocess.run(["docker", "compose", "--profile", "tools", "run", "--rm", "-T", "app", "report"],
+                           cwd=root, capture_output=True, timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return html.escape(f"（無法執行 report 指令：{e}）")
+    text = p.stdout.decode("utf-8", "replace")
+    posts = [ln for ln in text.splitlines() if not ln.startswith(("20", "12-")) or "===" in ln]  # 去掉日誌行
+    body = "\n".join(posts).strip()
+    if p.returncode != 0 or not body:
+        err = p.stderr.decode("utf-8", "replace").strip().splitlines()[-5:]
+        return html.escape("（report 指令失敗）\n" + "\n".join(err))
+    return html.escape(body)
+
+
 def scheduler_log(lines=40):
     p = subprocess.run(["docker", "logs", "--tail", str(lines), SCHEDULER_CONTAINER],
                        capture_output=True)
@@ -168,6 +185,7 @@ def build():
     posts = table(["日期", "第幾則", "發出時間", "內容（前 80 字）"], rows, "尚無貼文紀錄（dry-run 只印出不記錄）")
 
     log = scheduler_log()
+    preview = report_preview()
 
     page = f"""<!doctype html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
@@ -197,6 +215,7 @@ th, td {{ text-align:left; padding:6px 8px; border-bottom:1px solid var(--line);
 th {{ color:var(--muted); font-weight:500; }}
 .muted {{ color:var(--muted); }}
 pre {{ background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:10px; max-height:360px; overflow:auto; font-size:12px; white-space:pre-wrap; }}
+pre.tall {{ max-height:720px; }}
 .grid2 {{ display:grid; grid-template-columns:1fr 1fr; gap:16px; }}
 @media (max-width: 900px) {{ .grid2 {{ grid-template-columns:1fr; }} }}
 </style></head>
@@ -209,6 +228,8 @@ pre {{ background:var(--bg); border:1px solid var(--line); border-radius:8px; pa
   <div class="cards">{cards}</div>
 
   <section><h2>績效（{STATS_START} 起、扣交易成本 {COST}%）</h2><div class="cards">{perf_cards}</div></section>
+
+  <section><h2>最新戰報預覽（唯讀 report 指令：績效、對照組、出場時點、假設追蹤）</h2><pre class="tall">{preview}</pre></section>
 
   <section><h2>訊號</h2>{signals}</section>
 

@@ -47,6 +47,23 @@ docker compose --profile auto stop scheduler             # 停止
 同一件事（例如「發文 12/09」每 15 分鐘重試）只推第一次；之後成功會推一則「已恢復」。
 webhook 網址與 bot token 本身就是密鑰，只放在 `.env`。
 
+### 預覽戰報（唯讀）
+
+```bash
+docker compose --profile tools run --rm app report             # 最新一天
+docker compose --profile tools run --rm app report 2026-12-09  # 指定日期（必須是最新處理到的那天）
+```
+
+只讀資料庫、不寫入、不發文，可以隨時執行。`python dashboard/build_dashboard.py` 也會把這份預覽放進儀表板。
+
+### 登記新的假設
+
+1. 在 `src/spring/resources/hypotheses.txt` 新增一行，登記日填**明天以後**，說明寫出預期方向（比其他好或差）。
+2. 已經登記的行**不要修改、不要刪除**；想法改了就用新編號再登記一個。
+3. commit 並 push（git 歷史就是事前登記的證明），再重建 scheduler：
+   `docker compose --profile auto up -d --build scheduler`。
+4. 格式錯誤（分類或區間代碼不存在、編號重複）時，戰報組不出來，`report` 指令會顯示原因。先用 `report` 確認。
+
 ## 2. 日誌
 
 | 位置 | 用途 |

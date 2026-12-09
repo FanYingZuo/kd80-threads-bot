@@ -83,6 +83,8 @@ flowchart LR
 | 勝率 | 隔日開盤報酬 **> 0.6%**（約一買一賣的手續費＋證交稅）才算獲利；2026-12-09 起結算的訊號適用 |
 | 績效 | 扣成本後的平均／中位數／最大虧損、勝率 95% 信賴區間、權益曲線回撤、全市場隔夜基準與超額報酬（[方法論](docs/methodology.md#4-報酬計算)） |
 | 分類統計 | 每格「獲利／交易」筆數，可以直接看出各格勝率 |
+| 出場時點與對照組 | 隔日開盤／收盤、第 3、5 日收盤的淨報酬；同日 K≥80 全部股票的隔夜報酬；大盤漲跌日分組 |
+| 假設追蹤 | [`hypotheses.txt`](src/spring/resources/hypotheses.txt) 預先登記條件，只用登記後的新訊號驗證 |
 
 ## 快速開始（Docker）
 
@@ -135,6 +137,7 @@ docker compose run --rm app <指令>        # 或 java -jar target/kd80-0.1.0.ja
 | `backfill [代號...]` | 用富果回補近一年歷史日K（已存的不覆蓋，差異記在 `data_issues`） |
 | `scan [--list] [--backfill] [--allow-gap]` | 盤中查詢候選股；`--list` 只列出，`--backfill` 收盤後用 1 分K 回查 13:00 值 |
 | `daily [yyyy-MM-dd] [--allow-gap]` | 手動跑一天盤後流程（寫入資料庫，只印貼文不發） |
+| `report [yyyy-MM-dd]` | **唯讀**：用資料庫狀態組出戰報並印出（預覽格式、看最新統計），不寫入、不發文 |
 | `fugle-check [代號]` | 確認富果 API Key 與回應格式 |
 
 ## 日誌與錯誤追蹤
