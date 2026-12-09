@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- mvn -q package 已在 Maven 3.9.16、JDK 25（目標 17）建置成功。 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
@@ -12,6 +11,15 @@
   <groupId>com.kd80</groupId>
   <artifactId>kd80</artifactId>
   <version>0.1.0</version>
+  <name>KD80</name>
+  <description>Forward-testing system for KD(9,3,3) momentum signals on Taiwan-listed equities, with daily reports published to Threads.</description>
+  <url>https://github.com/FanYingZuo/kd80-threads-bot</url>
+  <licenses>
+    <license>
+      <name>MIT License</name>
+      <url>https://opensource.org/licenses/MIT</url>
+    </license>
+  </licenses>
   <properties>
     <java.version>17</java.version>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>

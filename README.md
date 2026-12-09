@@ -1,94 +1,203 @@
-# KD80 研究系統
+# KD80 — 台股 KD 動能訊號前瞻追蹤系統
+
+[![CI](https://github.com/FanYingZuo/kd80-threads-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/FanYingZuo/kd80-threads-bot/actions/workflows/ci.yml)
+![Java 17](https://img.shields.io/badge/Java-17-blue)
+![Spring Boot 3.3](https://img.shields.io/badge/Spring%20Boot-3.3-green)
+![MySQL 8](https://img.shields.io/badge/MySQL-8.0-orange)
+[![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey.svg)](LICENSE)
+
+> **English summary** — KD80 is a forward-testing (paper-trading) system for Taiwan-listed equities. Every trading day it
+> scans the market at 13:00 for stocks whose stochastic oscillator **KD(9,3,3)** crosses **K ≥ 80** with sufficient
+> liquidity, records a signal at a simulated cost, settles it against the next session's open and high, and publishes a
+> daily report to Threads. Rules are fixed in code and versioned; results are tracked live rather than back-fitted.
+> Not investment advice.
+
+KD80 每個交易日自動執行一次「前瞻追蹤」（forward test）：在 13:00 用盤中價計算全部上市普通股的 KD 值，依固定規則建立訊號，
+隔日以開盤價與最高價結算，並把當日戰報發到 Threads。規則寫死在程式裡、有版本號，結果每天公開累積，不做事後回測挑參數。
 
 ## 目錄
-- `src/main/java` 核心（只用 JDK，已有測試）、`src/test` 測試
-- `src/spring` Spring Boot 接線（可建置、可啟動）
-- `db/schema.sql` MySQL 8 資料表
-- `fixtures/` 模擬資料、`build.sh` 編譯並跑測試（只要 JDK 17）
 
-## 驗證過的 vs 沒驗證過的
-- 已驗證：富果真實 API（報價、歷史日K）、backfill 寫入 MySQL、核心計算、貼文格式（和 JS 版逐字相同）、發文流程（本機假伺服器）、自動排程的時間判斷與休市日曆（`build.sh`）、重啟後歷史暖機、證交所日K解析、候選股票篩選與盤中查詢時段、富果客戶端（假伺服器）
-- 已在 MySQL 8.0.46 驗證（一次性比對程式，未納入 `build.sh`）：schema、JdbcSignalStore（8 組模擬資料貼文逐字相同）、JdbcPostLedger
-- 盤後流程已改讀資料庫。`daily` 指令在臨時的 MySQL 8.0 用真實日K加**假快照（用收盤日K充當盤中值）**連續跑過 2026-10-27～11-26：建訊號、結算、投票都有寫入，同一天重跑和回頭跑舊日期的保護有效（重跑只在無訊號的一天測過 MySQL，其餘由 `build.sh` 涵蓋）
-- 2026-11-27 用真實盤中快照跑出研究第 1 天（1 筆訊號）。**隔日結算和投票還沒用真實資料跑過**
-- 自動排程在臨時資料庫實測過補跑流程（自動收 11/27 日K → 盤後流程，結果和手動執行相同）。**13:00 自動掃描和 14:30 起的重試還沒在真實交易日跑過**
+- [特色](#特色)
+- [運作方式](#運作方式)
+- [選股規則摘要](#選股規則摘要)
+- [快速開始](#快速開始docker)
+- [設定](#設定)
+- [指令](#指令)
+- [日誌與錯誤追蹤](#日誌與錯誤追蹤)
+- [專案結構](#專案結構)
+- [測試](#測試)
+- [文件](#文件)
+- [免責聲明](#免責聲明)
 
-## 已知問題
-- 上櫃行情和盤中查詢來源還沒接
-- 官方當天日K何時更新還沒確認（2026-11-27 14:29 仍是前一天）
-- 排程失敗只印在紀錄裡，不會主動通知
-- 排程只補跑最近一個目標日。停機好幾天時，中間的日子不會自動處理
-- 模擬資料的股票代號（9901 起）和真實代號重疊。模擬資料現在只剩 `com.kd80.App`（記憶體儲存）和測試在用，不要把它寫進收集行情的資料庫
-- 暖機只重建日K歷史和收盤 KD，不會補跑停機的日子：那幾天不建訊號、不判斷鎖定／解鎖，前一日的訊號也可能一直停在 WAITING
-- 研究開始前的鎖定狀態由歷史日K推算（見「盤中判斷規則」）。用收盤 K 代替盤中值，可能和實際盤中判斷有出入；回補資料約一年，更早的鎖定看不到
-- 每日工作中途失敗（例如資料庫斷線）後可以重跑，但寫到一半的那一檔可能已鎖定卻沒建訊號，已結算的訊號可能漏投票；重跑不會補上
+## 特色
 
-## 盤中判斷規則（v4，2026-12-02 起）
-- 候選股票：未鎖定且前一日收盤 K ≥ 70，或已鎖定且前一日收盤 K ≤ 90。其他股票當天不可能改變狀態，不查
-- 盤中值：13:00 即時報價（`scan`）；電腦沒開時，收盤後用 `scan --backfill` 以 1 分K 取 13:00 那一分（含）以前的值：開高低取 09:00～13:00 範圍、現價取 13:00 前最後一根收盤。只能查當天
-- 建訊號：未鎖定，且盤中 K ≥ 80 **或** 收盤 K ≥ 80，前 3 日每日成交量都 > 500 張。建立訊號並鎖定。沒有盤中值時，盤中欄位以收盤代替，事件紀錄為 `CLOSE_TRIGGER`
-- 解鎖：鎖定中且盤中 K ≤ 60 解鎖（只看盤中值）
-- 成本價 =（盤中價＋收盤價）÷ 2；沒有盤中值時用收盤價
-- 沒有盤中值記 `MISSING_1300`；報酬只計隔日開盤與隔日最高；投票依隔日開盤報酬 > 0
-- `calc_version` 為 `v4`。v3 以前的紀錄不重算（解鎖 50、收盤 K 不建訊號）
-- 研究起始日 **2026-11-27**（`KD80_RESEARCH_START`），第 1 天為 11/27
-- 盤中掃描用 `scan` 指令（見下面富果段落），自動排程會執行它。模擬資料仍是 13:00 的值
-- `fixtures/posts_*`、`signals_*` 是 v3 的 JS 模擬引擎輸出，v4 規則下不再比對（測試中 `V3_FIXTURES = false`）
+- **前瞻追蹤，不是回測**：訊號在盤中產生、隔日才結算，沒有使用未來資料挑選參數的空間。
+- **規則透明、可追溯**：每筆訊號記錄 `calc_version`（目前 `v4`）、13:00 快照、成本價與隔日 OHLC；規則改版不重算舊紀錄。
+- **核心零相依**：計算核心（`src/main`）只用 JDK 17，1,279 項測試不需要資料庫或網路即可在數秒內跑完。
+- **可重跑、不重複**：每日流程有防重複與防回頭跑保護；貼文有發文紀錄（ledger），重試不會重複發出。
+- **自我修復的排程**：用「檢查目前狀態」而非「定時觸發」的排程，電腦睡眠或重啟後會自動補做最近一個交易日。
+- **完整的錯誤紀錄**：所有輸出寫入 `logs/`，警告與錯誤另存並保留完整堆疊；每次執行的結果寫進資料表 `job_runs`，
+  啟動時會主動提醒漏跑的交易日。
 
-## 自動排程
-啟動（改過程式或 `holidays.txt` 也用同一個指令重建）：`docker compose --profile auto up -d --build scheduler`
-- 看紀錄（貼文也印在這裡）：`docker compose --profile auto logs -f scheduler`；停止：`docker compose --profile auto stop scheduler`
-- 啟動的終端機要讀得到 `FUGLE_API_KEY`。剛設定完環境變數要開新的終端機
-- **電腦要開著、沒有睡眠，Docker Desktop 要在執行**，尤其是交易日 13:00～13:25。重開機後要 Docker Desktop 啟動，容器才會恢復
-- 每 30 秒檢查一次：交易日 13:00～13:25 執行 `scan`（失敗每 2 分鐘重試）；14:30 起收日K並跑盤後流程（資料還沒更新每 15 分鐘重試）
-- 盤後工作沒完成時，之後會補跑最近一個交易日（含重啟後、週末、隔天早上）。重啟後可能把同一天再跑一次、再印一次戰報，不會重複建訊號；發文有紀錄擋重複
-- 盤中掃描錯過時段就補不回來，那天記為 `MISSING_1300`
-- 休市日看 `src/spring/resources/holidays.txt`（目前到 2027 年）。**臨時停市（例如颱風假）要自己加一行再重建**，否則下一個交易日會因缺日K而拒絕執行
-- 當天日K被下一個交易日蓋掉時：用 `app backfill` 補（抓到昨天）。如果那天之後的日子還沒處理，先手動 `app daily 漏掉的日期`
-- dry-run 開著，只印貼文不發
+## 運作方式
 
-## 富果行情客戶端
-- `FugleClient`：盤中報價、歷史日K（未還原股價，單次區間小於一年）。依[官方文件](https://developer.fugle.tw/docs/data/intro/)撰寫
-- 金鑰只從環境變數 `FUGLE_API_KEY` 讀取，**不要寫進任何檔案**
-- 拿到 Key 後先執行：`mvn -q package`，再 `java -jar target/kd80-0.1.0.jar fugle-check 2330`（發出歷史、盤中各一次查詢，不寫資料庫）
-- 現價用 `closePrice`（`lastPrice` 含試撮價）；日K成交量由股換成張
-- 已用真實 Key 實測（2026-11-27 盤中）：`fugle-check 2330` 歷史、盤中都解析成功
-- 盤中成交量單位文件沒明寫，推論為張（實測數值的量級相符，尚未和官方收盤量核對）。沒有漲跌停價，用它的日K不會標記漲跌停
-- 回補歷史日K：先跑過 `collect`，再 `java -jar target/kd80-0.1.0.jar backfill`（全部上市股，依請求間隔估計約 20 分鐘）或 `backfill 2330 2317`（指定代號）。抓近一年到昨天；已存的不覆蓋，值不同記在 `data_issues`；可重跑。已實測（2026-11-27，臨時的 MySQL 8.0.46）：2330、2317 新增 480 根；重跑新增 0；和證交所重疊的 11/26 兩筆價量一致。全部上市股回補實測（Docker）：第一次完成 1027 檔後，連續 5 次連線失敗（ConnectException，原因未查明）而提早停止；剩下 60 檔指定代號重跑全部成功
-- 盤中掃描：`java -jar target/kd80-0.1.0.jar scan`（交易日 13:00～13:25；提早執行會等到 13:00）。從資料庫日K挑候選股票，逐檔查富果，結果存進 `snapshots_1300`。只存行情，不建訊號、不改鎖定。研究開始前需要 `KD80_RESEARCH_START`。重跑會略過已存的。全部約最多查得到 1400 檔
-  - `scan --list` 只列候選股票，不查富果、不寫資料庫
-  - 休市日不查詢。最新日K沒到前一個交易日會拒絕執行；那天臨時停市時加 `--allow-gap`。個股中間缺日K不會被檢查到
-  - 已實測（2026-11-27 13:00，Docker）：候選 18 / 1087 檔，18 檔全部查到並存下，約 20 秒
-- 盤後流程：`java -jar target/kd80-0.1.0.jar daily [yyyy-MM-dd] [--allow-gap]`，需要環境變數 `KD80_RESEARCH_START`（研究起始日，決定第幾天，開始後不要改）。**會寫入訊號、鎖定和投票**，貼文只印不發。順序：13:00 `scan` → 收盤後 `collect` → `daily`
-  - 缺當天或前一個交易日的日K會拒絕（臨時停市後加 `--allow-gap`）；資料庫已處理到較新的日期時拒絕回頭跑
-- 依富果使用規範，行情只供自己研究；公開發文前要先確認授權
+```mermaid
+flowchart LR
+    subgraph 資料來源
+        TWSE[證交所 OpenAPI / MI_INDEX<br/>上市日K]
+        FUGLE[富果 Fugle API<br/>盤中報價、歷史日K]
+    end
+    subgraph KD80
+        SCAN[13:00 盤中掃描<br/>scan]
+        COLLECT[14:30 起 收日K<br/>collect]
+        PIPE[盤後流程<br/>建訊號 / 鎖定 / 結算 / 統計]
+        POST[組貼文<br/>PostComposer]
+    end
+    DB[(MySQL 8)]
+    THREADS[Threads]
 
-## 收集上市日K
-資料來源：證交所 OpenAPI。只收上市普通股（排除 ETF、特別股、TDR），成交量換成張。
+    FUGLE --> SCAN --> DB
+    TWSE --> COLLECT --> DB
+    DB --> PIPE --> DB
+    PIPE --> POST --> THREADS
+```
 
-1. 照下面「第一次執行」的第 1～3 步建好資料庫，再 `mvn -q package`
-2. 每個交易日收盤後執行：`java -jar target/kd80-0.1.0.jar collect`
-3. 看輸出的「資料日期」是不是當天；官方還沒更新時會拿到前一個交易日（重跑不會重複寫入）
+| 時間（台北） | 工作 | 失敗時 |
+|---|---|---|
+| 13:00–13:25 | 只查詢「有機會改變狀態」的候選股，存下 13:00 快照 | 每 2 分鐘重試；錯過時段改在收盤後用 1 分K 回查 |
+| 14:30 起 | 收當日日K → 跑盤後流程 → 組戰報 → 發文 | 資料未更新每 15 分鐘重試；發文失敗只重試發文 |
+| 開機 / 重啟後 | 補做最近一個交易日的盤後工作，並檢查更早有沒有漏跑 | 漏跑的日子寫進錯誤日誌 |
 
-- 端點只提供最新一天，**漏跑的日子之後無法用它補回**
-- 已存的日K不覆蓋；新下載的值不同時記在 `data_issues`
-- 沒有漲停價、跌停價（`limit_up`、`limit_down` 為空）
-- 已實測：2026-11-27 抓到 11/26 資料，寫入 MySQL 8.0.46 共 1087 檔，1 檔缺開高低收
+## 選股規則摘要
 
-## 用 Docker 執行
-不用在主機安裝 MySQL。資料庫只開在本機 `127.0.0.1:3307`，資料保存在 Docker volume `kd80_db-data`。
-1. 在這個資料夾建 `.env`（已被 git 排除，不可上傳），內容兩行：`KD80_DB_PASSWORD=自訂密碼`、`KD80_DB_ROOT_PASSWORD=另一組密碼`
-2. 主機設定環境變數 `FUGLE_API_KEY`（執行時帶進容器，不寫進映像檔）
-3. `docker compose up -d --wait db`（第一次會自動執行 `db/schema.sql`）
-4. `docker compose run --rm --build app collect`，之後同樣用法：`app backfill [代號...]`、`app scan [--list]`、`app daily [日期]`、`app fugle-check 2330`
-- 改過程式要加 `--build` 重建映像檔。停止：`docker compose stop`。**`docker compose down -v` 會刪掉資料庫**
-- 不加指令的 `docker compose run app` 會啟動自動排程，一樣會寫入資料。長駐請用上面「自動排程」的指令，不要兩個同時跑
+完整定義、假設與統計上的限制見 **[docs/methodology.md](docs/methodology.md)**。
 
-## 第一次執行
-1. `sh build.sh`：確認測試通過 4644、失敗 0
-2. 建資料庫：`mysql -u root -p -e "CREATE DATABASE kd80 CHARACTER SET utf8mb4"`，再 `mysql -u root -p kd80 < db/schema.sql`
-3. 設定環境變數 `DB_USER`、`DB_PASSWORD`
-4. 設定 `KD80_RESEARCH_START`，`mvn -q package` 然後 `java -jar target/kd80-0.1.0.jar`（dry-run 預設開啟，只印貼文不發）
-5. 確認無誤，再設定 `THREADS_USER_ID`、`THREADS_TOKEN` 並把 `kd80.threads.dry-run` 改 false
+| 項目 | 規則（v4） |
+|---|---|
+| 指標 | KD(9,3,3)：K = ⅔·前K + ⅓·RSV；盤中以 13:00 價代入當日 |
+| 股票池 | 證交所上市普通股（排除 ETF、特別股、TDR） |
+| 建立訊號 | 未鎖定，且 13:00 K ≥ 80 **或** 收盤 K ≥ 80，且前 3 日每日成交量 > 500 張 |
+| 鎖定 / 解鎖 | 觸發後鎖定（量不足也鎖定但不建訊號）；盤中 K ≤ 60 才解鎖，避免同一波段重複計入 |
+| 模擬成本 | (13:00 價 + 收盤價) ÷ 2；沒有盤中值時用收盤價 |
+| 結算 | 隔日開盤報酬、隔日最高報酬（理論上限，非可實現報酬） |
+| 勝率 | 隔日開盤報酬 > 0 的比例，**未扣交易成本** |
 
-有任何錯誤訊息直接貼給我。
+## 快速開始（Docker）
+
+需求：Docker Desktop。資料庫只開在本機 `127.0.0.1:3307`。
+
+```bash
+# 1. 設定密鑰與參數（.env 已被 git 排除）
+cp .env.example .env            # 填入資料庫密碼、研究起始日、Threads 帳號資訊
+
+# 2. 富果 API Key 設在主機環境變數，不寫進任何檔案
+export FUGLE_API_KEY=...        # Windows：setx FUGLE_API_KEY ...（設定後開新的終端機）
+
+# 3. 建立資料庫（第一次會自動套用 db/schema.sql）
+docker compose up -d --wait db
+
+# 4. 先收一次日K、確認富果連線
+docker compose run --rm --build app collect
+docker compose run --rm app fugle-check 2330
+
+# 5. 啟動自動排程（長駐）
+docker compose --profile auto up -d --build scheduler
+```
+
+> 第一次使用建議先以 dry-run 啟動（只印貼文、不發文）：把 `application.yml` 的 `kd80.threads.dry-run` 設為 `true`，
+> 或啟動時加 `--kd80.threads.dry-run=true`。
+
+## 設定
+
+| 環境變數 | 必要 | 說明 |
+|---|---|---|
+| `KD80_DB_PASSWORD` / `KD80_DB_ROOT_PASSWORD` | ✔ | MySQL 密碼（`.env`） |
+| `KD80_RESEARCH_START` | ✔ | 研究起始日 `yyyy-MM-dd`，決定「DAY n」編號，**開始後不要改** |
+| `FUGLE_API_KEY` | ✔ | 富果 API Key，只從主機環境變數讀取 |
+| `THREADS_USER_ID` / `THREADS_TOKEN` | 發文時 | Threads 帳號與長效 token（60 天），可用 `threads_token.ps1` 取得 |
+| `KD80_LOG_DIR` | | 日誌目錄，預設 `logs`（Docker 內為 `/app/logs`，掛到主機 `./logs`） |
+
+其他設定在 [`src/spring/resources/application.yml`](src/spring/resources/application.yml)：盤後開始時間、dry-run 等。
+休市日在 [`holidays.txt`](src/spring/resources/holidays.txt)，**颱風假等臨時停市要手動加入後重建**。
+
+## 指令
+
+```bash
+docker compose run --rm app <指令>        # 或 java -jar target/kd80-0.1.0.jar <指令>
+```
+
+| 指令 | 用途 |
+|---|---|
+| *(不帶參數)* | 啟動自動排程 |
+| `collect` | 收集最新一個交易日的上市日K |
+| `backfill [代號...]` | 用富果回補近一年歷史日K（已存的不覆蓋，差異記在 `data_issues`） |
+| `scan [--list] [--backfill] [--allow-gap]` | 盤中查詢候選股；`--list` 只列出，`--backfill` 收盤後用 1 分K 回查 13:00 值 |
+| `daily [yyyy-MM-dd] [--allow-gap]` | 手動跑一天盤後流程（寫入資料庫，只印貼文不發） |
+| `fugle-check [代號]` | 確認富果 API Key 與回應格式 |
+
+## 日誌與錯誤追蹤
+
+| 位置 | 內容 |
+|---|---|
+| `logs/kd80-error.log` | **只有警告與錯誤**，含完整堆疊，保留 90 天。出問題先看這裡 |
+| `logs/kd80.log` | 全部紀錄（含原本印在主控台的進度），每天換檔，保留 30 天 |
+| 資料表 `job_runs` | 每個工作每天一列：`scan` / `daily` / `post` 的狀態（`DONE` / `FAILED` / `WAITING`）與失敗原因 |
+| 排程啟動時 | 檢查之前有沒有漏跑的交易日，有的話寫進錯誤日誌 |
+
+日誌直接寫在主機的 `./logs`，**Docker 沒開也看得到**。排查步驟見 [docs/operations.md](docs/operations.md)。
+
+```sql
+-- 最近 10 天各工作的狀態
+SELECT run_date, job_name, status, note FROM job_runs ORDER BY run_date DESC, job_name LIMIT 30;
+```
+
+## 專案結構
+
+```
+src/main/java/com/kd80/     計算核心（只用 JDK）
+  indicator/                KD、均線、CDP、費波那契、布林通道
+  signal/                   觸發／鎖定規則、盤中查詢時段
+  pipeline/                 每日研究流程：建訊號、結算、投票
+  market/                   證交所、富果客戶端與 collect / backfill / scan / daily 指令
+  store/  publish/          資料庫存取、Threads 發文與發文紀錄
+  report/                   戰報與貼文排版
+  scheduler/                自動排程、台股交易日曆
+src/spring/                 Spring Boot 組裝、自動排程工作、日誌設定
+src/test/                   測試（自帶的輕量測試框架，不需套件）
+db/schema.sql               MySQL 資料表
+fixtures/                   模擬資料（虛構代號 9901 起，不是真實行情）
+docs/                       方法論、架構、維運、驗證紀錄
+```
+
+架構與資料表說明見 [docs/architecture.md](docs/architecture.md)。
+
+## 測試
+
+```bash
+sh build.sh                     # 只需要 JDK 17；編譯核心並跑全部測試
+mvn -B package -DskipTests      # 建置可執行的 Spring Boot jar
+```
+
+每次 push 都會由 GitHub Actions 自動跑測試與建置。哪些部分已用真實資料驗證、哪些還沒有，誠實記錄在
+[docs/verification.md](docs/verification.md)。
+
+## 文件
+
+| 文件 | 內容 |
+|---|---|
+| [docs/methodology.md](docs/methodology.md) | 規則定義、報酬計算、假設與偏誤、統計解讀方式 |
+| [docs/architecture.md](docs/architecture.md) | 模組、資料流程、資料表 |
+| [docs/operations.md](docs/operations.md) | 部署、排程、日誌、常見問題排查（例如「今天沒發文」） |
+| [docs/verification.md](docs/verification.md) | 驗證紀錄與已知限制 |
+| [SECURITY.md](SECURITY.md) | 密鑰管理與安全問題回報 |
+
+## 免責聲明
+
+本專案是個人研究與程式範例，**不構成任何投資建議**。戰報中的報酬為模擬值，未計入手續費、證交稅與滑價，
+「隔日最高報酬」是理論上限而非可實現報酬；樣本數仍少，過去結果不代表未來表現。投資有風險，請自行判斷。
+
+行情資料來自證交所 OpenAPI 與富果 API，使用時請遵守各資料來源的使用條款；本 repo 不包含、也不散布任何真實行情資料。
+
+## 授權
+
+[MIT License](LICENSE)

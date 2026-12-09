@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Core tests (JDK only)
+        run: sh build.sh
+
+      - name: Build Spring Boot jar
+        run: mvn -B -q package -DskipTests
+
+      - name: Build Docker image
+        run: docker build -t kd80-app:ci .
