@@ -14,6 +14,29 @@ docker compose --profile auto stop scheduler             # 停止
 - 容器設定 `restart: unless-stopped`，Docker Desktop 啟動後會自動恢復。
 - **`docker compose down -v` 會刪掉資料庫**，不要使用。
 
+### 自動睡眠與喚醒（建議：`scripts/`）
+
+`scripts/kd80-awake.ps1` 負責每天的流程，`scripts/register-kd80-tasks.ps1` 註冊 Windows 工作排程：
+
+- **週一到週五 12:50**：喚醒電腦，不是交易日就結束；Docker Desktop 沒開就啟動；確認排程容器在執行。
+- **保持清醒**，直到當天 `post` 發出（`job_runs` 狀態 `DONE`，14:30 之後才檢查），**上限 21:00**。
+- **睡眠**。紀錄在 `logs\awake.log`。
+
+啟用（只做一次，用一般權限的 PowerShell）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\register-kd80-tasks.ps1
+```
+
+測試（只檢查一次，不等待、不睡眠）：`powershell -ExecutionPolicy Bypass -File scripts\kd80-awake.ps1 -DryRun`
+
+移除：`Unregister-ScheduledTask -TaskName 'KD80 Awake' -Confirm:$false`
+
+限制：
+- 喚醒需要電源設定「允許喚醒計時器」；筆電闔上螢幕時通常不會被喚醒，建議插電、只關螢幕。
+- 電腦睡眠時不會執行任何工作。如果 21:00 前戰報沒有發出（例如 token 失效），今天要手動處理。
+- 週末與休市日不會喚醒（依 `holidays.txt`）。
+
 ### Windows：讓電腦在交易日自動醒來
 
 建議用「工作排程器」在交易日 12:50 喚醒電腦，執行一個確認 Docker Desktop 與 scheduler 容器都在執行、
