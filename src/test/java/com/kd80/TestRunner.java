@@ -246,6 +246,19 @@ public final class TestRunner {
         check(withWins.stream().anyMatch(p -> p.contains("統計：累計交易 12 筆／獲利 3 筆，勝率 25%")), "勝率 = 獲利 ÷ 已結算交易");
         eq("0", PostComposer.winRate(new DayReport(LocalDate.of(2026, 12, 1), 1, List.of(), 0, List.of(), Map.of(), 0, 0)), "沒有選股時勝率為 0.0");
         for (String p : empty) check(p.codePointCount(0, p.length()) <= 500, "每則不超過 500 字");
+
+        List<DayReport.Pick> picks = new java.util.ArrayList<>();
+        List<DayReport.Result> results = new java.util.ArrayList<>();
+        for (int i = 0; i < 53; i++) {
+            picks.add(new DayReport.Pick("測試股", String.valueOf(9000 + i), 1.5, 100, 85));
+            results.add(new DayReport.Result("測試股", String.valueOf(8000 + i), false, 1, 2, ""));
+        }
+        List<String> many = PostComposer.compose(new DayReport(LocalDate.of(2026, 12, 3), 3, picks, 73, results, Map.of(), 0, 0));
+        check(many.stream().allMatch(p -> p.codePointCount(0, p.length()) <= 500), "選股很多時每則仍不超過 500 字");
+        eq("今日戰報 12/03 DAY 3\n\n股數：53 / 73", many.get(0), "選股區塊放不下時主文只有標題與股數");
+        String joined = String.join("\n\n", many);
+        for (DayReport.Pick p : picks) eq(1, (int) many.stream().filter(t -> t.contains(p.code() + "\n漲跌幅：+1.50%\n成本價：100.00\nK值：85.00")).count(), "每檔選股完整出現一次 " + p.code());
+        for (DayReport.Result x : results) check(joined.contains(x.code() + "\n開盤報酬率"), "每筆報酬都在且沒被切開 " + x.code());
     }
 
     static void dailyRun(String fx) throws Exception {

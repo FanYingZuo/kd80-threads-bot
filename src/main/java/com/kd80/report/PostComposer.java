@@ -21,14 +21,14 @@ public final class PostComposer {
 
     public static List<String> compose(DayReport r) {
         String mmdd = r.date().toString().substring(5).replace('-', '/');
-        List<String> blocks = new ArrayList<>();
+        List<List<String>> blocks = new ArrayList<>();       // 每個區塊是一串不可切開的段落，第 1 段帶標題
         if (!r.picks().isEmpty()) {
             List<String> picks = new ArrayList<>();
             for (DayReport.Pick p : r.picks()) {
                 picks.add("▍" + p.name() + " " + p.code() + "\n漲跌幅：" + signed(p.chgPct()) + "\n成本價：" + fix(p.cost(), 2)
                         + "\nK值：" + fix(p.kClose(), 2));
             }
-            blocks.add("今日選股\n\n" + String.join("\n\n", picks));
+            blocks.add(titled("今日選股", picks));
         }
         if (!r.results().isEmpty()) {
             List<String> results = new ArrayList<>();
@@ -37,18 +37,27 @@ public final class PostComposer {
                         : "開盤報酬率 " + signed(x.rOpen()) + "\n最高報酬率 " + signed(x.rHigh()) + (x.limit().isEmpty() ? "" : "（" + x.limit() + "）");
                 results.add("▍" + x.name() + " " + x.code() + "\n" + body);
             }
-            blocks.add("報酬\n\n" + String.join("\n\n", results));
+            blocks.add(titled("報酬", results));
         }
 
         List<String> posts = new ArrayList<>();
         StringBuilder cur = new StringBuilder("今日戰報 " + mmdd + " DAY " + r.dayNumber() + "\n\n股數：" + r.picks().size() + " / "
                 + r.cumulativeSignals());
-        for (String b : blocks) {
-            if (len(cur + "\n\n" + b) > LIMIT) {
-                posts.add(cur.toString());
-                cur = new StringBuilder(b);
-            } else {
-                cur.append("\n\n").append(b);
+        for (List<String> block : blocks) {
+            String whole = String.join("\n\n", block);
+            if (len(cur + "\n\n" + whole) <= LIMIT) {
+                cur.append("\n\n").append(whole);
+                continue;
+            }
+            posts.add(cur.toString());                      // 放不下：區塊從新的一則開始
+            cur = new StringBuilder(block.get(0));
+            for (String part : block.subList(1, block.size())) {
+                if (len(cur + "\n\n" + part) > LIMIT) {     // 區塊本身超過上限：在股票之間拆開
+                    posts.add(cur.toString());
+                    cur = new StringBuilder(part);
+                } else {
+                    cur.append("\n\n").append(part);
+                }
             }
         }
         posts.add(cur.toString());
@@ -85,7 +94,13 @@ public final class PostComposer {
         return posts;
     }
 
-    /** 勝率 = 獲利交易數 ÷ 累計已結算交易數（隔日已結算、有成交），最多到小數一位，整數不顯示小數；沒有已結算的交易時為 0。 */
+    private static List<String> titled(String title, List<String> entries) {
+        List<String> out = new ArrayList<>(entries);
+        out.set(0, title + "\n\n" + out.get(0));
+        return out;
+    }
+
+    /** 勝率 =獲利交易數 ÷ 累計已結算交易數（隔日已結算、有成交），最多到小數一位，整數不顯示小數；沒有已結算的交易時為 0。 */
     public static String winRate(DayReport r) {
         if (r.settledSignals() == 0) return "0";
         String s = fix(r.winCount() * 100.0 / r.settledSignals(), 1);

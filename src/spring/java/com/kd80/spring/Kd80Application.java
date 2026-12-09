@@ -19,6 +19,9 @@ public class Kd80Application {
         // `daily [日期] [--allow-gap]`：用資料庫行情跑一天盤後流程，只印貼文
         if (args.length > 0 && args[0].equals("daily"))
             System.exit(com.kd80.market.DailyCommand.run(java.util.List.of(args).subList(1, args.length)));
+        // `publish-intro`：帳號介紹文（單次）
+        if (args.length > 0 && args[0].equals("publish-intro")) System.exit(IntroPost.run());
+        if (args.length > 1 && args[0].equals("publish-intro-reply")) System.exit(IntroPost.replyOnly(args[1]));
         SpringApplication.run(Kd80Application.class, args);
     }
 }
