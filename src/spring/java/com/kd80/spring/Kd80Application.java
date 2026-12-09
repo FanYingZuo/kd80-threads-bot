@@ -4,6 +4,7 @@ import com.kd80.market.BackfillCommand;
 import com.kd80.market.CollectDaily;
 import com.kd80.market.DailyCommand;
 import com.kd80.market.FugleCheck;
+import com.kd80.market.ReportCommand;
 import com.kd80.market.ScanCommand;
 import com.kd80.spring.logging.ConsoleCapture;
 import org.slf4j.Logger;
@@ -33,11 +34,12 @@ public class Kd80Application {
             case "backfill" -> () -> BackfillCommand.run(rest);                         // 用富果回補歷史日K
             case "scan" -> () -> ScanCommand.run(rest);                                 // 盤中查詢候選股票
             case "daily" -> () -> DailyCommand.run(rest);                               // 跑一天盤後流程，只印貼文
+            case "report" -> () -> ReportCommand.run(rest);                             // 唯讀：用資料庫狀態組出戰報並印出
             case "publish-intro" -> IntroPost::run;                                     // 帳號介紹文（單次，會發文）
             case "publish-intro-reply" -> () -> rest.isEmpty() ? usage("publish-intro-reply <主文 id>") : IntroPost.replyOnly(rest.get(0));
             case "" -> null;
             default -> () -> usage("collect | fugle-check [代號] | backfill [代號...] | scan [--list] [--backfill] [--allow-gap]"
-                    + " | daily [yyyy-MM-dd] [--allow-gap] | publish-intro | publish-intro-reply <id>；不帶參數＝自動排程");
+                    + " | daily [yyyy-MM-dd] [--allow-gap] | report [yyyy-MM-dd] | publish-intro | publish-intro-reply <id>；不帶參數＝自動排程");
         };
         if (command == null) {
             SpringApplication.run(Kd80Application.class, args);

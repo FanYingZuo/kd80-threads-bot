@@ -71,6 +71,8 @@ public final class TestRunner {
         winRule();
         performance();
         reportStats(fx);
+        hypothesisFile();
+        priceLimits();
         transactions(fx);
         alerter();
         twseDaily();
@@ -244,7 +246,8 @@ public final class TestRunner {
         List<String> empty = PostComposer.compose(new DayReport(LocalDate.of(2026, 12, 1), 1, List.of(), 12, List.of(), Map.of(), 0, 0));
         eq("今日戰報 12/01 DAY 1\n※ 公開研究紀錄，非投資建議\n\n股數：0 / 12", empty.get(0), "沒有選股時主文只剩標題、免責聲明與股數");
         check(empty.stream().noneMatch(p -> p.contains("今日選股") || p.startsWith("報酬")), "沒有資料的區塊整段不出現");
-        eq("績效（每筆扣交易成本 0.585%，隔日開盤賣出）\n尚無已結算交易", empty.get(1), "沒有已結算交易時績效只有一行說明");
+        eq("績效（扣交易成本 0.585%；獲利＝隔日開盤報酬 > 0.6%）\n尚無已結算交易", empty.get(1), "沒有已結算交易時績效只有一行說明");
+        check(empty.get(2).startsWith("統計："), "沒有已結算交易時不出現比較");
         check(empty.stream().anyMatch(p -> p.contains("統計：累計交易 0 筆／獲利 0 筆，勝率 0%")), "統計標題含累計交易、獲利與勝率");
         check(empty.stream().noneMatch(p -> p.contains("續")), "不出現「續」");
         check(empty.stream().anyMatch(p -> p.contains("　０／　０　量減 50% 以上")), "0 值統計照常顯示（獲利／交易）");
@@ -873,26 +876,28 @@ public final class TestRunner {
     }
 
     // ---------- 績效（PERF-001）----------
-    static Performance.Trade trade(String settle, double rOpen, double rClose, boolean win, double bench, boolean fromClose, boolean limitUp) {
+    static Performance.Trade trade(String settle, double rOpen, double rClose, double bench, int up, boolean fromClose, boolean limitUp) {
         LocalDate d = LocalDate.parse(settle);
-        return new Performance.Trade(d.minusDays(1), d, rOpen, rClose, win, bench, Double.isNaN(bench) ? Double.NaN : 0.25, fromClose, limitUp);
+        return new Performance.Trade(d.minusDays(1), d, rOpen, rClose, Double.NaN, rClose + 1, Performance.netWin(rOpen),
+                bench, Double.isNaN(bench) ? Double.NaN : 0.25, Double.isNaN(bench) ? Double.NaN : bench + 1, 0.5, up, fromClose, limitUp);
     }
 
     static boolean near(double a, double b) { return Math.abs(a - b) < 1e-9; }
 
     static void performance() {
-        section("績效統計（淨報酬、信賴區間、基準、回撤）");
+        section("績效統計（淨報酬、信賴區間、基準、回撤、出場時點、分組）");
         double[] w = Performance.wilson(12, 20);
         check(Math.abs(w[0] - 38.66) < 0.05 && Math.abs(w[1] - 78.12) < 0.05, "Wilson 95%：12/20 ≈ 38.7%～78.1%（methodology 5.4 的例子）");
         double[] w0 = Performance.wilson(0, 10);
         check(w0[0] == 0 && w0[1] > 25 && w0[1] < 35, "0/10 下限為 0");
         check(Double.isNaN(Performance.wilson(0, 0)[0]), "n = 0 沒有區間");
+        check(!Performance.netWin(0.6) && Performance.netWin(0.61), "獲利一律 > 0.6%");
 
         List<Performance.Trade> ts = List.of(
-                trade("2026-12-01", 2.585, 1.585, true, 0.5, false, false),    // 淨 +2
-                trade("2026-12-01", -0.415, 0.585, false, 0.5, true, false),   // 淨 −1
-                trade("2026-12-02", 0.585, -0.415, false, -1, false, true),    // 淨 0
-                trade("2026-12-03", -2.415, 0.585, false, Double.NaN, false, false)); // 淨 −3，沒有基準
+                trade("2026-12-01", 2.585, 1.585, 0.5, 1, false, false),    // 淨 +2
+                trade("2026-12-01", -0.415, 0.585, 0.5, 1, true, false),   // 淨 −1
+                trade("2026-12-02", 0.585, -0.415, -1, -1, false, true),   // 淨 0
+                trade("2026-12-03", -2.415, 0.585, Double.NaN, 0, false, false)); // 淨 −3，沒有基準
         Performance.Stats p = Performance.compute(ts);
         eq(4, p.n(), "筆數");
         eq(1, p.wins(), "獲利筆數");
@@ -901,44 +906,64 @@ public final class TestRunner {
         check(near(2, p.avgGain()), "平均獲利只算淨報酬 > 0");
         check(near(-4 / 3.0, p.avgLoss()), "平均虧損算淨報酬 ≤ 0");
         check(near(-3, p.worstNet()), "最大單筆虧損");
-        check(near(0, p.meanNetClose()), "持有到收盤的平均淨報酬");
-        check(near((0.5 + 0.5 - 1) / 3, p.benchMean()), "基準只算有資料的交易");
+        check(near(0, p.close1().value()) && p.close1().n() == 4, "持有到隔日收盤");
+        eq(0, p.close3().n(), "第 3 日還沒到期");
+        check(near(1, p.close5().value()) && p.close5().n() == 4, "持有到第 5 日收盤");
+        check(near((0.5 + 0.5 - 1) / 3, p.bench().value()) && p.bench().n() == 3, "全市場基準只算有資料的交易");
+        check(near(25, p.benchWin()), "全市場基準勝率");
+        check(near((1.5 + 1.5 + 0) / 3, p.highK().value()) && near(50, p.highKWin()), "K≥80 對照組");
         check(near(((2.585 - 0.5) + (-0.415 - 0.5) + (0.585 + 1)) / 3, p.excess()), "超額報酬 = 毛報酬 − 基準");
-        check(near(25, p.benchWin()), "基準勝率");
         // 權益：12/01 平均 +0.5% → 12/02 0% → 12/03 −3%
         check(near((1.005 * 0.97 - 1) * 100, p.cumulative()), "累積報酬：同一天等權、逐日複利");
         check(near(-3, p.maxDrawdown()), "最大回撤");
-        eq(new Performance.Group(1, 0), p.fromClose(), "收盤觸發子群組");
-        eq(new Performance.Group(1, 0), p.limitUp(), "訊號日漲停子群組");
-        eq(new Performance.Group(3, 1), p.excludingLimitUp(), "排除漲停後");
+        eq(3, p.days(), "訊號分布在 3 個交易日");
+        eq(2, p.maxPerDay(), "單日最多 2 筆");
+        eq(new Performance.Group(1, 0, -1.0), p.fromClose(), "收盤觸發子群組");
+        eq(1, p.limitUp().n(), "訊號日漲停子群組");
+        eq(3, p.excludingLimitUp().n(), "排除漲停後");
+        check(p.upDays().n() == 2 && p.upDays().wins() == 1 && near(0.5, p.upDays().meanNet()), "大盤上漲日");
+        eq(1, p.downDays().n(), "大盤下跌日（不知道漲跌的不算）");
         eq(0, Performance.Stats.EMPTY.n(), "沒有交易");
 
-        String post = PostComposer.compose(new DayReport(LocalDate.of(2026, 12, 3), 3, List.of(), 4, List.of(), Map.of(), 1, 4, p)).get(1);
-        check(post.startsWith("績效（每筆扣交易成本 0.585%，隔日開盤賣出）"), "績效是第 2 則");
-        check(post.contains("勝率 25%（95% 信賴區間 "), "顯示勝率與信賴區間");
-        check(post.contains("平均 −0.50%　中位數 −0.50%"), "平均與中位數");
-        check(post.contains("最大單筆虧損 −3.00%"), "最大單筆虧損");
-        check(post.contains("基準：同日全市場隔夜 0.00%（勝率 25%）"), "基準" + post);
-        check(post.contains("收盤觸發 1 筆，勝率 0%"), "收盤觸發");
-        check(post.contains("訊號日收漲停 1 筆，排除後勝率 33.3%"), "漲停排除後勝率");
-        check(post.codePointCount(0, post.length()) <= PostComposer.LIMIT, "績效不超過 500 字");
-        double[] b = Performance.benchmark(List.of(1.0, 0.5, -1.0, 0.7), LocalDate.of(2026, 12, 9));
-        check(near(0.3, b[0]) && near(0.5, b[1]), "全市場基準：平均、超過 0.6% 的比例");
+        List<String> posts = PostComposer.compose(new DayReport(LocalDate.of(2026, 12, 3), 3, List.of(), 4, List.of(), Map.of(), 1, 4, p, List.of()));
+        String a = posts.get(1), c = posts.get(2);
+        check(a.startsWith("績效（扣交易成本 0.585%；獲利＝隔日開盤報酬 > 0.6%）"), "績效是第 2 則");
+        check(a.contains("淨勝率 25%（95% 信賴區間 "), "淨勝率與信賴區間");
+        check(a.contains("n=4，來自 3 個交易日，單日最多 2 筆"), "揭露訊號集中度");
+        check(a.contains("平均 −0.50%　中位數 −0.50%"), "平均與中位數");
+        check(a.contains("最大單筆虧損 −3.00%"), "最大單筆虧損");
+        check(a.contains("第 3 日收盤 —（尚未到期）") && a.contains("第 5 日收盤 +1.00%（n=4）"), "出場時點" + a);
+        check(c.startsWith("比較（同一天收盤 → 隔日開盤，未扣成本）"), "比較是第 3 則");
+        check(c.contains("KD80 訊號：平均 +0.0") && c.contains("%，勝率 25%\n同日"), "KD80 毛報酬（0.085% 附近）" + c);
+        check(c.contains("全市場：平均 0.00%，勝率 25%"), "全市場基準");
+        check(c.contains("同日 K≥80 全部股票：平均 +1.00%，勝率 50%"), "K≥80 對照組");
+        check(c.contains("收盤觸發 1 筆｜0%｜−1.00%"), "分組格式");
+        check(c.contains("大盤上漲日 2 筆｜50%｜+0.50%"), "大盤上漲日");
+        for (String x : posts) check(x.codePointCount(0, x.length()) <= PostComposer.LIMIT, "每則不超過 500 字");
+        double[] b = Performance.benchmark(List.of(1.0, 0.5, -1.0, 0.7));
+        check(near(0.3, b[0]) && near(0.5, b[1]), "基準：平均、超過 0.6% 的比例");
     }
 
     /** 用模擬資料跑完整流程，檢查戰報統計和訊號資料一致。 */
     static void reportStats(String fx) throws Exception {
-        section("戰報統計與訊號一致（每格獲利／交易）");
+        section("戰報統計與訊號一致（每格獲利／交易、績效、假設）");
+        List<com.kd80.report.Hypothesis> hs = com.kd80.report.Hypothesis.parse(List.of(
+                "HA | 2026-01-01 | CDP=NH_AH,GE_AH | 測試 A", "HB | 2026-01-01 | MA_POS=A_5_20_60 & BB=UPPER,BREAK_UP | 測試 B"));
+        int totalSettled = 0;
         for (int seed = 1; seed <= 8; seed++) {
             CsvMarketData src = new CsvMarketData(Path.of(fx, "bars_" + seed + ".csv"));
             InMemorySignalStore store = new InMemorySignalStore();
             ResearchPipeline pipe = new ResearchPipeline(src, store, src.tradingDays().get(60));
             pipe.runAll();
-            LocalDate last = src.tradingDays().get(src.tradingDays().size() - 1);
-            DayReport r = DayReportBuilder.build(store, src, last, pipe.dayNumber(last));
+            List<LocalDate> days = src.tradingDays();
+            LocalDate last = days.get(days.size() - 1), first = days.get(0);
+            DayReport r = DayReportBuilder.build(store, src, last, pipe.dayNumber(last), hs, first);
             String tag = "seed " + seed;
+            List<Signal> settled = store.allSignals().stream().filter(s -> s.status == Signal.Status.DONE).toList();
+            totalSettled += settled.size();
+            eq(settled.size(), r.settledSignals(), tag + " 已結算交易數");
             eq(r.settledSignals(), r.perf().n(), tag + " 績效筆數 = 已結算交易數");
-            eq(r.winCount(), r.perf().wins(), tag + " 績效獲利筆數 = 勝率的獲利筆數");
+            eq((int) settled.stream().filter(s -> s.rOpen > 0.6).count(), r.perf().wins(), tag + " 績效獲利 = 開盤報酬 > 0.6% 的筆數");
             for (String cat : Buckets.ALL.keySet()) {
                 Map<String, DayReport.Cell> m = r.buckets().getOrDefault(cat, Map.of());
                 int total = m.values().stream().mapToInt(DayReport.Cell::total).sum();
@@ -949,9 +974,87 @@ public final class TestRunner {
                 }
                 check(m.values().stream().allMatch(c -> c.wins() <= c.total()), tag + " " + cat + " 獲利 ≤ 交易");
             }
-            if (r.settledSignals() > 0) check(!Double.isNaN(r.perf().benchMean()), tag + " 有全市場基準");
-            for (String p : PostComposer.compose(r)) check(p.codePointCount(0, p.length()) <= 500, tag + " 每則不超過 500 字");
+            Performance.Stats p = r.perf();
+            if (p.n() > 0) {
+                check(p.bench().n() == p.n(), tag + " 每筆都有全市場基準");
+                check(p.highK().n() > 0 && p.highKWin() >= 0 && p.highKWin() <= 100, tag + " 有 K≥80 對照組");
+                check(p.close1().n() == p.n(), tag + " 每筆都有隔日收盤");
+                check(p.close5().n() <= p.close3().n() && p.close3().n() <= p.n(), tag + " 持有越久、到期的筆數越少");
+                eq(p.n(), p.upDays().n() + p.downDays().n(), tag + " 大盤漲跌日分組涵蓋全部");
+                eq(p.n(), p.limitUp().n() + p.excludingLimitUp().n(), tag + " 漲停分組涵蓋全部");
+                check(p.days() >= 1 && p.maxPerDay() >= 1 && p.maxPerDay() <= p.n(), tag + " 集中度");
+            }
+            for (DayReport.HypothesisResult h : r.hypotheses()) {
+                eq(p.n(), h.match().n() + h.rest().n(), tag + " " + h.hypothesis().id() + " 符合＋其他 = 全部");
+            }
+            long a = settled.stream().filter(s -> Set.of("NH_AH", "GE_AH").contains(s.buckets.get(Buckets.CDP))).count();
+            eq((int) a, r.hypotheses().get(0).match().n(), tag + " 假設 A 的符合筆數");
+            long b = settled.stream().filter(s -> "A_5_20_60".equals(s.buckets.get(Buckets.MA_POS))
+                    && Set.of("UPPER", "BREAK_UP").contains(s.buckets.get(Buckets.BB))).count();
+            eq((int) b, r.hypotheses().get(1).match().n(), tag + " 假設 B（兩個條件都要符合）");
+            for (String x : PostComposer.compose(r)) check(x.codePointCount(0, x.length()) <= 500, tag + " 每則不超過 500 字");
+            // 登記日在所有訊號之後：一筆都不算
+            DayReport late = DayReportBuilder.build(store, src, last, pipe.dayNumber(last),
+                    com.kd80.report.Hypothesis.parse(List.of("HZ | " + last.plusDays(1) + " | CDP=NH_AH | 未來")), first);
+            eq(0, late.hypotheses().get(0).match().n() + late.hypotheses().get(0).rest().n(), tag + " 登記日之前的訊號不算");
         }
+        check(totalSettled > 50, "模擬資料有足夠的已結算交易可以驗證（" + totalSettled + "）");
+    }
+
+    static void priceLimits() {
+        section("漲跌停價推算（LIMIT-001）");
+        // 真實案例：2026-11-30～12-08 收漲停的訊號（前一日收盤 → 官方漲停價）
+        eq(75.9, com.kd80.domain.PriceLimits.limitUp(69.0), "6919：69.0 → 75.9（升降單位 0.1）");
+        eq(25.4, com.kd80.domain.PriceLimits.limitUp(23.1), "2030：23.1 → 25.41 往下取到 0.05 = 25.40");
+        eq(738.0, com.kd80.domain.PriceLimits.limitUp(671.0), "3167：671 → 738.1 往下取到 1 = 738");
+        eq(48.6, com.kd80.domain.PriceLimits.limitUp(44.2), "6614：44.2 → 48.62 往下取到 0.05 = 48.60");
+        eq(619.0, com.kd80.domain.PriceLimits.limitUp(563.0), "3563：563 → 619.3 → 619");
+        eq(1100.0, com.kd80.domain.PriceLimits.limitUp(1000.0), "1000 → 1100（升降單位 5）");
+        eq(5.5, com.kd80.domain.PriceLimits.limitUp(5.0), "5 → 5.50（升降單位 0.01）");
+        eq(62.1, com.kd80.domain.PriceLimits.limitDown(69.0), "跌停 69.0 → 62.1");
+        eq(20.8, com.kd80.domain.PriceLimits.limitDown(23.1), "跌停 23.1 → 20.79 往上取到 0.05 = 20.80");
+        eq(10.0, com.kd80.domain.PriceLimits.limitDown(11.11), "跌停 11.11 → 9.999 往上取，跨到 10 以上的價位");
+        eq(new java.math.BigDecimal("0.5"), com.kd80.domain.PriceLimits.tick(new java.math.BigDecimal("100")), "100 元的升降單位 0.5");
+    }
+
+    static void hypothesisFile() throws Exception {
+        section("假設登記檔");
+        List<com.kd80.report.Hypothesis> hs = com.kd80.report.Hypothesis.parse(
+                Files.readAllLines(Path.of("src/spring/resources/hypotheses.txt"), StandardCharsets.UTF_8));
+        check(!hs.isEmpty(), "正式登記檔可以解析（" + hs.size() + " 個假設）");
+        check(hs.stream().allMatch(h -> !h.since().isBefore(LocalDate.of(2026, 12, 10))), "登記日都在挑選資料之後");
+        String[] bad = {"H1 | 2026-12-10 | CDP=XX | 代碼錯", "H1 | 2026-12-10 | NOPE=NH_AH | 分類錯", "H1 | 2026/12/10 | CDP=NH_AH | 日期錯",
+                "H1 | 2026-12-10 | CDP=NH_AH", "H1 | 2026-12-10 | CDP=NH_AH & CDP=GE_AH | 同分類兩次"};
+        for (String line : bad) {
+            boolean threw;
+            try { com.kd80.report.Hypothesis.parse(List.of(line)); threw = false; } catch (RuntimeException e) { threw = true; }
+            check(threw, "格式錯誤要拒絕：" + line);
+        }
+        boolean dup;
+        try { com.kd80.report.Hypothesis.parse(List.of("H1 | 2026-12-10 | CDP=NH_AH | a", "H1 | 2026-12-11 | CDP=GE_AH | b")); dup = false; }
+        catch (RuntimeException e) { dup = true; }
+        check(dup, "編號重複要拒絕");
+        var h = com.kd80.report.Hypothesis.parse(List.of("# 註解", "", "H9 | 2026-12-10 | CDP=NH_AH,GE_AH & BB=UPPER | 說明 | 可以有直線")).get(0);
+        eq("說明 | 可以有直線", h.description(), "說明可以包含直線");
+        check(h.matches(Map.of("CDP", "GE_AH", "BB", "UPPER")), "同分類符合其一即可");
+        check(!h.matches(Map.of("CDP", "GE_AH", "BB", "MID")), "& 的條件都要符合");
+        check(!h.matches(Map.of("CDP", "GE_AH")), "缺分類不算符合");
+
+        List<DayReport.HypothesisResult> rs = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            var hy = com.kd80.report.Hypothesis.parse(List.of("H" + i + " | 2026-12-10 | CDP=NH_AH | 一個相當長的假設說明文字，用來測試貼文拆分是否正確")).get(0);
+            rs.add(new DayReport.HypothesisResult(hy, Performance.Stats.EMPTY, Performance.Stats.EMPTY));
+        }
+        List<String> posts = PostComposer.compose(new DayReport(LocalDate.of(2026, 12, 10), 8, List.of(), 0, List.of(), Map.of(), 0, 0,
+                Performance.Stats.EMPTY, rs));
+        List<String> hp = posts.stream().filter(x -> x.contains("（12/10 起）")).toList();
+        check(hp.size() >= 2, "假設很多時拆成多則");
+        check(hp.get(0).startsWith("假設追蹤（登記後的新訊號才算；筆數｜勝率｜平均淨報酬）"), "假設標題");
+        for (int i = 0; i < 12; i++) { int k = i; eq(1, (int) hp.stream().filter(x -> x.contains("H" + k + " 一個")).count(), "每個假設出現一次 H" + i); }
+        check(hp.stream().allMatch(x -> x.codePointCount(0, x.length()) <= 500), "假設每則不超過 500 字");
+        check(hp.get(0).contains("　符合 0 筆\n　其他 0 筆"), "還沒有資料時顯示 0 筆");
+        check(PostComposer.compose(new DayReport(LocalDate.of(2026, 12, 10), 8, List.of(), 0, List.of(), Map.of(), 0, 0))
+                .stream().noneMatch(x -> x.startsWith("假設追蹤")), "沒有登記假設時不出現");
     }
 
     /** 每檔股票的處理在 store.atomically 裡；待結算訊號一天只查一次。 */

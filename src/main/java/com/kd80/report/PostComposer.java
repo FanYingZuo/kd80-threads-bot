@@ -61,7 +61,8 @@ public final class PostComposer {
             }
         }
         posts.add(cur.toString());
-        posts.add(performance(r.perf()));
+        posts.addAll(performance(r.perf()));
+        posts.addAll(hypotheses(r.hypotheses()));
 
         // 統計：每 3 個分類一則；某則超過上限時再往下拆。全部是 0 也要顯示。每格是「獲利／交易」筆數（STAT-002）
         List<String> sections = new ArrayList<>();
@@ -101,28 +102,77 @@ public final class PostComposer {
     public static final String DISCLAIMER = "※ 公開研究紀錄，非投資建議";
 
     /**
-     * 績效區塊（PERF-001），一則。淨報酬已扣 {@link Performance#ROUND_TRIP_COST}%；基準與超額報酬是毛報酬比較。
-     * 最長約 300 字，不會超過上限。
+     * 績效（PERF-001）：第 1 則是報酬與出場時點，第 2 則是基準比較與分組（沒有已結算交易時只有 1 則）。
+     * 淨報酬已扣 {@link Performance#ROUND_TRIP_COST}%；獲利一律以隔日開盤報酬 &gt; 0.6% 判斷。每則約 250 字。
      */
-    static String performance(Performance.Stats p) {
-        StringBuilder sb = new StringBuilder("績效（每筆扣交易成本 " + fix(Performance.ROUND_TRIP_COST, 3) + "%，隔日開盤賣出）");
-        if (p.n() == 0) return sb.append("\n尚無已結算交易").toString();
-        sb.append("\n勝率 ").append(pct(p.wins() * 100.0 / p.n())).append("%（95% 信賴區間 ")
-                .append(pct(p.ciLow())).append("～").append(pct(p.ciHigh())).append("%，n=").append(p.n()).append("）");
+    static List<String> performance(Performance.Stats p) {
+        StringBuilder sb = new StringBuilder("績效（扣交易成本 " + fix(Performance.ROUND_TRIP_COST, 3) + "%；獲利＝隔日開盤報酬 > 0.6%）");
+        if (p.n() == 0) return List.of(sb.append("\n尚無已結算交易").toString());
+        sb.append("\n淨勝率 ").append(pct(p.wins() * 100.0 / p.n())).append("%（95% 信賴區間 ")
+                .append(pct(p.ciLow())).append("～").append(pct(p.ciHigh())).append("%）");
+        sb.append("\nn=").append(p.n()).append("，來自 ").append(p.days()).append(" 個交易日，單日最多 ").append(p.maxPerDay()).append(" 筆");
         sb.append("\n平均 ").append(signed(p.meanNet())).append(SP).append("中位數 ").append(signed(p.medianNet()));
         sb.append("\n平均獲利 ").append(orDash(p.avgGain())).append(SP).append("平均虧損 ").append(orDash(p.avgLoss()));
         sb.append("\n最大單筆虧損 ").append(signed(p.worstNet()));
-        sb.append("\n持有到隔日收盤：平均 ").append(signed(p.meanNetClose()));
         sb.append("\n累積 ").append(signed(p.cumulative())).append(SP).append("最大回撤 ").append(signed(p.maxDrawdown()));
-        if (!Double.isNaN(p.benchMean())) {
-            sb.append("\n\n基準：同日全市場隔夜 ").append(signed(p.benchMean())).append("（勝率 ").append(pct(p.benchWin())).append("%）");
-            sb.append("\n超額報酬（未扣成本）").append(signed(p.excess()));
+        sb.append("\n\n出場時點（平均淨報酬）");
+        sb.append("\n隔日開盤 ").append(signed(p.meanNet()));
+        sb.append("\n隔日收盤 ").append(mean(p.close1()));
+        sb.append("\n第 3 日收盤 ").append(mean(p.close3()));
+        sb.append("\n第 5 日收盤 ").append(mean(p.close5()));
+        sb.append("\n\n（「統計」的勝率沿用當時門檻：12/08 以前結算的以 > 0 計）");
+
+        StringBuilder cmp = new StringBuilder("比較（同一天收盤 → 隔日開盤，未扣成本）");
+        cmp.append("\nKD80 訊號：平均 ").append(signed(p.meanNet() + Performance.ROUND_TRIP_COST))
+                .append("，勝率 ").append(pct(p.wins() * 100.0 / p.n())).append("%");
+        cmp.append("\n同日 K≥80 全部股票：").append(benchText(p.highK(), p.highKWin()));
+        cmp.append("\n全市場：").append(benchText(p.bench(), p.benchWin()));
+        if (!Double.isNaN(p.excess())) cmp.append("\n超額報酬（對全市場）").append(signed(p.excess()));
+        cmp.append("\n\n分組（筆數｜勝率｜平均淨報酬）");
+        cmp.append("\n").append(groupLine("大盤上漲日", p.upDays()));
+        cmp.append("\n").append(groupLine("大盤下跌日", p.downDays()));
+        cmp.append("\n").append(groupLine("收盤觸發", p.fromClose()));
+        cmp.append("\n").append(groupLine("訊號日收漲停", p.limitUp()));
+        cmp.append("\n").append(groupLine("排除收漲停", p.excludingLimitUp()));
+        cmp.append("\n（大盤＝上市普通股等權平均漲跌）");
+        return List.of(sb.toString(), cmp.toString());
+    }
+
+    /**
+     * 假設追蹤（HYP-001）：每個假設列出登記後「符合」與「其他」訊號的表現。放不下時往下拆，沒有假設時不出現。
+     */
+    static List<String> hypotheses(List<DayReport.HypothesisResult> hs) {
+        if (hs.isEmpty()) return List.of();
+        List<String> posts = new ArrayList<>();
+        StringBuilder cur = new StringBuilder("假設追蹤（登記後的新訊號才算；筆數｜勝率｜平均淨報酬）");
+        for (DayReport.HypothesisResult h : hs) {
+            String mmdd = h.hypothesis().since().toString().substring(5).replace('-', '/');
+            String block = h.hypothesis().id() + " " + h.hypothesis().description() + "（" + mmdd + " 起）"
+                    + "\n" + SP + groupLine("符合", h.match()) + "\n" + SP + groupLine("其他", h.rest());
+            if (len(cur + "\n\n" + block) > LIMIT) {
+                posts.add(cur.toString());
+                cur = new StringBuilder(block);
+            } else cur.append("\n\n").append(block);
         }
-        Performance.Group c = p.fromClose(), l = p.limitUp(), x = p.excludingLimitUp();
-        sb.append("\n\n收盤觸發 ").append(c.n()).append(" 筆").append(c.n() == 0 ? "" : "，勝率 " + pct(c.winRate()) + "%");
-        sb.append("\n訊號日收漲停 ").append(l.n()).append(" 筆");
-        if (l.n() > 0) sb.append("，排除後勝率 ").append(x.n() == 0 ? "—" : pct(x.winRate()) + "%");
-        return sb.toString();
+        posts.add(cur.toString());
+        return posts;
+    }
+
+    private static String groupLine(String name, Performance.Group g) {
+        if (g.n() == 0) return name + " 0 筆";
+        return name + " " + g.n() + " 筆｜" + pct(g.winRate()) + "%｜" + signed(g.meanNet());
+    }
+
+    private static String groupLine(String name, Performance.Stats s) {
+        return groupLine(name, new Performance.Group(s.n(), s.wins(), s.meanNet()));
+    }
+
+    private static String benchText(Performance.Mean m, double win) {
+        return m.n() == 0 ? "—" : "平均 " + signed(m.value()) + "，勝率 " + pct(win) + "%";
+    }
+
+    private static String mean(Performance.Mean m) {
+        return m.n() == 0 ? "—（尚未到期）" : signed(m.value()) + "（n=" + m.n() + "）";
     }
 
     private static String orDash(double x) { return Double.isNaN(x) ? "—" : signed(x); }

@@ -1,6 +1,7 @@
 package com.kd80.market;
 
 import com.kd80.domain.Bar;
+import com.kd80.domain.PriceLimits;
 import com.kd80.domain.Snapshot;
 import com.kd80.domain.StockInfo;
 import com.kd80.pipeline.MarketDataSource;
@@ -37,12 +38,13 @@ public final class JdbcMarketData implements MarketDataSource {
                     LocalDate d = rs.getDate(2).toLocalDate();
                     BigDecimal up = rs.getBigDecimal(8), down = rs.getBigDecimal(9);
                     days.add(d);
-                    // 沒有漲跌停價：填正無限大和 0，代表不標記漲跌停
+                    // 沒有漲跌停價：先填正無限大和 0（不標記），下面再用前一日收盤推算
                     bars.put(rs.getString(1) + "@" + d, new Bar(d, rs.getDouble(3), rs.getDouble(4), rs.getDouble(5), rs.getDouble(6),
                             rs.getLong(7), up == null ? Double.POSITIVE_INFINITY : up.doubleValue(), down == null ? 0 : down.doubleValue()));
                 }
             }
         }
+        fillPriceLimits();
         try (PreparedStatement ps = c.prepareStatement(
                 "SELECT s.stock_code,q.trade_date,q.open_price,q.high_price,q.low_price,q.last_price,q.volume,q.fetched_at " +
                 "FROM snapshots_1300 q JOIN stocks s ON s.id=q.stock_id")) {
@@ -70,6 +72,26 @@ public final class JdbcMarketData implements MarketDataSource {
             ps.setString(9, source);
             ps.setString(10, code);
             ps.executeUpdate();
+        }
+    }
+
+    /**
+     * LIMIT-001：官方資料沒有漲跌停價（證交所 MI_INDEX、富果都沒有）時，用前一根日K的收盤推算。
+     * 前一根是停牌前的最後一天時，推算值可能和實際的參考價不同；每檔的第一根沒有前一日，維持不標記。
+     */
+    private void fillPriceLimits() {
+        Map<String, Bar> prev = new HashMap<>();
+        for (LocalDate d : days) {
+            for (StockInfo st : stocks) {
+                String key = st.code() + "@" + d;
+                Bar b = bars.get(key);
+                if (b == null) continue;
+                Bar p = prev.put(st.code(), b);
+                if (p == null || p.close() <= 0 || (!Double.isInfinite(b.limitUp()) && b.limitDown() > 0)) continue;
+                double up = Double.isInfinite(b.limitUp()) ? PriceLimits.limitUp(p.close()) : b.limitUp();
+                double down = b.limitDown() > 0 ? b.limitDown() : PriceLimits.limitDown(p.close());
+                bars.put(key, new Bar(b.date(), b.open(), b.high(), b.low(), b.close(), b.volume(), up, down));
+            }
         }
     }
 
