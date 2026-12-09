@@ -100,7 +100,7 @@ public final class PostComposer {
         return out;
     }
 
-    /** 勝率 =獲利交易數 ÷ 累計已結算交易數（隔日已結算、有成交），最多到小數一位，整數不顯示小數；沒有已結算的交易時為 0。 */
+    /** 勝率 = 獲利交易數（見 ResearchPipeline.isWin）÷ 累計已結算交易數（隔日已結算、有成交），最多到小數一位，整數不顯示小數；沒有已結算的交易時為 0。 */
     public static String winRate(DayReport r) {
         if (r.settledSignals() == 0) return "0";
         String s = fix(r.winCount() * 100.0 / r.settledSignals(), 1);

@@ -237,10 +237,24 @@ public final class ResearchPipeline {
             // 漲跌停只是標記，理論報酬照算
             g.limitFlag = nb.open() >= nb.limitUp() ? "開盤漲停" : nb.close() >= nb.limitUp() ? "收盤漲停"
                     : nb.open() <= nb.limitDown() ? "開盤跌停" : nb.close() <= nb.limitDown() ? "收盤跌停" : "";
-            g.vote = g.rOpen > 0;                      // VOTE-001
+            g.vote = isWin(g.rOpen, day);             // VOTE-001 / VOTE-002
             store.saveResult(g);
             if (g.vote) g.buckets.forEach((cat, code) -> store.addVote(g.id, cat, code));
         }
+    }
+
+    /** VOTE-002 從這天（含）結算的訊號開始適用。之前結算的紀錄不重算。 */
+    public static final LocalDate NET_WIN_FROM = LocalDate.of(2026, 12, 9);
+    /** 獲利門檻（%）：約等於一買一賣的手續費 0.1425%×2 加證交稅 0.3%。 */
+    public static final double NET_WIN_THRESHOLD = 0.6;
+
+    /**
+     * 是否算獲利（勝率與分類投票都用這個）。
+     * VOTE-001（{@link #NET_WIN_FROM} 之前結算）：隔日開盤報酬 &gt; 0。
+     * VOTE-002（之後結算）：隔日開盤報酬必須超過 {@link #NET_WIN_THRESHOLD}%，扣掉交易成本後仍然賺錢才算。
+     */
+    public static boolean isWin(double rOpen, LocalDate settleDate) {
+        return rOpen > (settleDate.isBefore(NET_WIN_FROM) ? 0 : NET_WIN_THRESHOLD);
     }
 
     /** 四項報酬都以模擬成本為基準（COST-001）。 */

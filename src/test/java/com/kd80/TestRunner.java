@@ -67,6 +67,7 @@ public final class TestRunner {
         publisher();
         tradingCalendar();
         autoRunner();
+        winRule();
         twseDaily();
         quoteRules(fx);
         fugle();
@@ -831,6 +832,18 @@ public final class TestRunner {
         eq(false, TradingCalendar.parse(List.of("# 註解", "", "2026-11-30 颱風假")).isTradingDay(LocalDate.of(2026, 11, 30)), "手動加的停市日");
         try { TradingCalendar.parse(List.of("11/30")); check(false, "日期格式錯誤要丟例外"); }
         catch (java.time.format.DateTimeParseException e) { check(true, ""); }
+    }
+
+    static void winRule() {
+        section("獲利門檻（VOTE-002）");
+        LocalDate before = LocalDate.of(2026, 12, 8), from = LocalDate.of(2026, 12, 9);
+        check(ResearchPipeline.isWin(0.01, before), "12/09 之前結算：報酬 > 0 就算獲利");
+        check(!ResearchPipeline.isWin(0, before), "12/09 之前結算：報酬 0 不算獲利");
+        check(!ResearchPipeline.isWin(0.3, from), "12/09 起結算：+0.3% 不算獲利");
+        check(!ResearchPipeline.isWin(0.6, from), "12/09 起結算：剛好 +0.6% 不算獲利（必須超過）");
+        check(ResearchPipeline.isWin(0.61, from), "12/09 起結算：+0.61% 算獲利");
+        check(ResearchPipeline.isWin(0.61, from.plusYears(1)), "之後的日子一樣適用");
+        check(!ResearchPipeline.isWin(-1, from), "虧損不算獲利");
     }
 
     static void autoRunner() {
