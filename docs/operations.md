@@ -23,6 +23,30 @@ docker compose --profile auto stop scheduler             # 停止
 - 「設定」分頁勾選 **「如果錯過排定的開始時間，儘快執行工作」**，但腳本本身要判斷：超過 15:30 就不需要再保持清醒。
 - 筆電闔上螢幕或電源關閉時，喚醒計時器不會生效。
 
+### 失敗推播（建議設定）
+
+研究紀錄的價值在於「每天都有」，漏一天就永遠補不回來，所以出問題要馬上知道。在 `.env` 設定任一種管道
+（可以兩種都設），然後 `docker compose --profile auto up -d scheduler`：
+
+| 變數 | 說明 |
+|---|---|
+| `KD80_ALERT_WEBHOOK_URL` | Discord（頻道設定 → 整合 → Webhook）或 Slack incoming webhook 的網址 |
+| `KD80_ALERT_TELEGRAM_TOKEN`、`KD80_ALERT_TELEGRAM_CHAT_ID` | Telegram bot token（@BotFather 建立）與聊天室 id |
+
+啟動時第一行會寫「失敗推播已開啟」或「未設定」。會推播的情況：
+
+| 情況 | 時機 |
+|---|---|
+| Threads token 失效 | 啟動時與每天盤中掃描後各檢查一次（14:30 發文前就會知道） |
+| 盤中掃描沒有完成 | 13:00–13:25 |
+| 盤後工作失敗 | 例外發生時 |
+| 證交所日K到 18:00 還沒更新 | 18:00 之後的第一次重試 |
+| 發文失敗 | token 失效時附上處理步驟 |
+| 有漏跑的交易日 | 啟動時 |
+
+同一件事（例如「發文 12/09」每 15 分鐘重試）只推第一次；之後成功會推一則「已恢復」。
+webhook 網址與 bot token 本身就是密鑰，只放在 `.env`。
+
 ## 2. 日誌
 
 | 位置 | 用途 |
@@ -98,6 +122,7 @@ WHERE d.job_name = 'daily' AND d.status = 'DONE' AND p.id IS NULL;
 
 長效 token 有效期 60 天；改密碼或 Meta 基於安全理由重設登入時也會提前失效
 （錯誤訊息：`The session has been invalidated...`）。此時 `post` 會失敗，錯誤日誌會出現 Threads API 的授權錯誤。
+排程每天盤中會先檢查 token，設定了失敗推播的話會在發文前收到通知。
 重新執行 `threads_token.ps1` 取得新 token（會更新 `.env`），再執行
 `docker compose --profile auto up -d scheduler` 讓容器帶入新 token。建議在行事曆記下到期日，提前更新。
 
@@ -112,6 +137,6 @@ WHERE d.job_name = 'daily' AND d.status = 'DONE' AND p.id IS NULL;
 
 ## 5. 密鑰
 
-- `.env`：資料庫密碼、Threads token。已被 `.gitignore` 與 `.dockerignore` 排除。
+- `.env`：資料庫密碼、Threads token、推播 webhook / bot token。已被 `.gitignore` 與 `.dockerignore` 排除。
 - `FUGLE_API_KEY`：只放在主機環境變數。
 - 詳見 [SECURITY.md](../SECURITY.md)。

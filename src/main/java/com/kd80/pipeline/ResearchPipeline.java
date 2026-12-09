@@ -47,11 +47,20 @@ public final class ResearchPipeline {
 
     public List<LocalDate> researchDays() { return days.subList(researchStart, days.size()); }
 
-    /** 同一天重跑不會有任何副作用（冪等）。 */
+    /**
+     * 同一天重跑不會有任何副作用（冪等）。
+     * 每檔股票的結算、投票、鎖定、建訊號在同一個交易裡（TX-001）：中途失敗時那一檔完全沒有寫入，重跑即可。
+     */
     public void runDay(LocalDate day) {
         if (!processed.add(day)) return;
         int idx = dayIndex.get(day);
-        for (StockInfo st : src.stocks()) processStock(st, day, idx);
+        // 前一個交易日的待結算訊號一天只查一次（以前是每檔股票各載入一次全部訊號）
+        Map<String, List<Signal>> due = new HashMap<>();
+        if (idx > 0) for (Signal g : store.waiting(days.get(idx - 1))) due.computeIfAbsent(g.stockCode, k -> new ArrayList<>()).add(g);
+        for (StockInfo st : src.stocks()) {
+            List<Signal> mine = due.getOrDefault(st.code(), List.of());
+            store.atomically(() -> processStock(st, day, idx, mine));
+        }
     }
 
     /**
@@ -129,11 +138,11 @@ public final class ResearchPipeline {
         for (LocalDate d : days) runDay(d);
     }
 
-    private void processStock(StockInfo info, LocalDate day, int idx) {
+    private void processStock(StockInfo info, LocalDate day, int idx, List<Signal> due) {
         StockState S = state(info);
         Optional<Bar> ob = src.bar(info.code(), day);
 
-        if (idx > 0) settle(info, day, idx, ob);
+        settle(due, day, ob);
 
         if (ob.isEmpty()) {                                  // 停牌：不判斷，鎖定狀態不變
             if (idx >= researchStart) store.log(day, info.code(), "SUSPENDED");
@@ -216,11 +225,10 @@ public final class ResearchPipeline {
         store.insertIfAbsent(g);
     }
 
-    /** 前一個交易日建立、還在等結果的訊號，今天結算。 */
-    private void settle(StockInfo info, LocalDate day, int idx, Optional<Bar> ob) {
-        LocalDate prev = days.get(idx - 1);
-        for (Signal g : store.allSignals()) {
-            if (g.status != Signal.Status.WAITING || !g.stockCode.equals(info.code()) || !g.signalDate.equals(prev)) continue;
+    /** 前一個交易日建立、還在等結果的訊號（這檔股票的），今天結算。 */
+    private void settle(List<Signal> due, LocalDate day, Optional<Bar> ob) {
+        for (Signal g : due) {
+            if (g.status != Signal.Status.WAITING) continue;
             g.nextDate = day;
             if (ob.isEmpty()) {                       // 停牌／無成交：不計算報酬、不投票
                 g.status = Signal.Status.NO_TRADE;

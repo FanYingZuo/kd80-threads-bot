@@ -9,6 +9,8 @@
 3. **寧可拒絕，也不要算錯**：缺日K、回頭跑舊日期、資料包含未來日期等情況一律拒絕執行並說明原因，
    不會在資料不完整時產生訊號。
 4. **可重跑（idempotent）**：寫入使用「已存在就略過」，貼文有 ledger，重試不會重複發出。
+5. **每檔股票一個交易**：每日流程中，一檔股票的結算、投票、鎖定、建訊號一起 commit 或一起 rollback
+   （`SignalStore.atomically`；JDBC 版用同一條連線），不會留下寫到一半的狀態。
 
 ## 模組
 
@@ -47,7 +49,8 @@ flowchart TB
 | `pipeline` | 每日研究流程：暖機、建訊號、隔日結算、投票 |
 | `market` | 行情來源（證交所、富果）、日K儲存，以及 `collect` / `backfill` / `scan` / `daily` 指令 |
 | `store` | 訊號與事件的儲存（JDBC 與記憶體兩種實作） |
-| `report` | 戰報資料整理與 Threads 貼文排版（每則 500 字上限自動拆分） |
+| `report` | 戰報資料整理、績效統計（`Performance`：淨報酬、信賴區間、基準、回撤）與 Threads 貼文排版（每則 500 字上限自動拆分） |
+| `alert` | 失敗推播（Discord / Slack webhook、Telegram），同一件事只推一次 |
 | `publish` | Threads API 客戶端、發文紀錄（避免重複發文） |
 | `scheduler` | 狀態式排程與台股交易日曆 |
 | `spring.logging` | 把 `System.out` / `System.err` 接進 Logback，寫入 `logs/` |

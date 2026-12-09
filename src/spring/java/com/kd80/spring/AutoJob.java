@@ -1,6 +1,8 @@
 package com.kd80.spring;
 
+import com.kd80.alert.Alerter;
 import com.kd80.market.CollectDaily;
+import com.kd80.publish.HttpThreadsClient;
 import com.kd80.market.JdbcMarketData;
 import com.kd80.market.ScanCommand;
 import com.kd80.publish.ThreadsException;
@@ -54,14 +56,23 @@ public class AutoJob implements AutoRunner.Tasks {
     private final boolean dryRun;
     /** 流程已完成但還沒發出去的貼文。重啟後會從資料庫重新組出（DailyRun.composePosts）。 */
     private final Map<LocalDate, List<String>> pendingPosts = new HashMap<>();
+    private final Alerter alerter;
+    private final HttpThreadsClient threads;
+    /** 已檢查過 Threads token 的日子（一天一次）。 */
+    private LocalDate tokenCheckedOn;
+    /** 盤後工作到這個時間日K還沒更新就推播。 */
+    private static final LocalTime WAITING_ALERT_AFTER = LocalTime.of(18, 0);
 
     public AutoJob(Supplier<Connection> connections, SignalStore store, ThreadsPublisher publisher,
+                   Alerter alerter, HttpThreadsClient threads,
                    @Value("${kd80.research-start-date}") String researchStart,
                    @Value("${kd80.after-close-time}") String afterCloseAt, @Value("${kd80.threads.dry-run}") boolean dryRun) {
         if (researchStart.isBlank()) throw new IllegalStateException("請設定 KD80_RESEARCH_START（研究起始日，yyyy-MM-dd）");
         this.connections = connections;
         this.store = store;
         this.publisher = publisher;
+        this.alerter = alerter;
+        this.threads = threads;
         this.researchStart = LocalDate.parse(researchStart);
         this.afterCloseAt = LocalTime.parse(afterCloseAt);
         this.dryRun = dryRun;
@@ -71,13 +82,18 @@ public class AutoJob implements AutoRunner.Tasks {
     public void start() {
         String key = System.getenv("FUGLE_API_KEY");
         if (key == null || key.isBlank()) LOG.warn("沒有讀到 FUGLE_API_KEY，盤中掃描會失敗");
-        LOG.info("自動排程啟動：盤中掃描 {}，盤後工作 {} 起，研究起始日 {}，{}", QuoteWindow.START, afterCloseAt, researchStart,
-                dryRun ? "dry-run（不發文）" : "正式發文");
-        warnMissedDays(LocalDateTime.now(AutoRunner.TAIPEI));
+        LOG.info("自動排程啟動：盤中掃描 {}，盤後工作 {} 起，研究起始日 {}，{}，失敗推播{}", QuoteWindow.START, afterCloseAt, researchStart,
+                dryRun ? "dry-run（不發文）" : "正式發文", alerter.enabled() ? "已開啟" : "未設定（見 docs/operations.md）");
+        LocalDateTime now = LocalDateTime.now(AutoRunner.TAIPEI);
+        warnMissedDays(now);
+        checkThreadsToken(now.toLocalDate());
         AutoRunner.Log runLog = new AutoRunner.Log() {
             @Override public void info(String m) { LOG.info(m); }
             @Override public void warn(String m) { LOG.warn(m); }
-            @Override public void error(String m, Throwable e) { LOG.error(m, e); }
+            @Override public void error(String m, Throwable e) {
+                LOG.error(m, e);
+                if (m.startsWith("排程錯誤")) alerter.alert("scheduler:" + describe(e), "排程本身發生錯誤：" + describe(e));
+            }
         };
         new AutoRunner(calendar, researchStart, QuoteWindow.START, QuoteWindow.END, afterCloseAt, this, runLog)
                 .start(Clock.system(AutoRunner.TAIPEI));
@@ -88,12 +104,35 @@ public class AutoJob implements AutoRunner.Tasks {
         try {
             int rc = ScanCommand.run(List.of());
             recordRun("scan", day, rc == 0 ? "DONE" : "FAILED", rc == 0 ? null : "scan 結束代碼 " + rc);
+            if (rc == 0) alerter.resolved("scan:" + day, "盤中掃描 " + day + " 已完成");
+            else alerter.alert("scan:" + day, "盤中掃描 " + day + " 沒有全部完成（代碼 " + rc + "），2 分鐘後重試；13:25 前沒補到的股票只能用收盤 K 判斷");
             return rc == 0;
         } catch (RuntimeException e) {
             recordRun("scan", day, "FAILED", describe(e));
+            alerter.alert("scan:" + day, "盤中掃描 " + day + " 失敗：" + describe(e));
             throw e;
         } finally {
+            checkThreadsToken(day);         // 盤中先確認 token，失效的話 14:30 發文前還有時間處理
             MDC.remove("job");
+        }
+    }
+
+    /** 一天檢查一次 Threads token；失效就推播。dry-run 不檢查。 */
+    void checkThreadsToken(LocalDate day) {
+        if (dryRun || day.equals(tokenCheckedOn)) return;
+        tokenCheckedOn = day;
+        try {
+            threads.checkToken();
+            alerter.resolved("threads-token", "Threads token 已恢復正常");
+        } catch (ThreadsException e) {
+            if (HttpThreadsClient.isTokenError(e)) {
+                LOG.error("Threads token 已失效，今天的發文會失敗；請執行 threads_token.ps1 後重啟排程：{}", e.getMessage());
+                alerter.alert("threads-token", "Threads token 已失效，今天 14:30 的發文會失敗。請執行 threads_token.ps1 更新 .env，"
+                        + "再執行 docker compose --profile auto up -d scheduler");
+            } else {
+                LOG.warn("無法確認 Threads token（可能是網路問題）：{}", e.getMessage());
+                tokenCheckedOn = null;      // 不是 token 的問題：下次再試
+            }
         }
     }
 
@@ -101,9 +140,12 @@ public class AutoJob implements AutoRunner.Tasks {
     @Override public boolean afterClose(LocalDate day) {
         MDC.put("job", "[daily " + day + "] ");
         try {
-            return runAfterClose(day);
+            boolean ok = runAfterClose(day);
+            if (ok) alerter.resolved("daily:" + day, "盤後工作 " + day + " 已完成");
+            return ok;
         } catch (Exception e) {
             recordRun("daily", day, "FAILED", describe(e));
+            alerter.alert("daily:" + day, "盤後工作 " + day + " 失敗，15 分鐘後重試：" + describe(e));
             throw e instanceof RuntimeException re ? re : new IllegalStateException(e.getMessage(), e);
         } finally {
             MDC.remove("job");
@@ -134,6 +176,9 @@ public class AutoJob implements AutoRunner.Tasks {
             if (barCount(day) < MIN_BARS) {
                 LOG.warn("還沒有 {} 的日K（官方可能尚未更新；如果已經被下一個交易日蓋掉，用 backfill 補）", day);
                 recordRun("daily", day, "WAITING", "日K 未更新");
+                LocalDateTime now = LocalDateTime.now(AutoRunner.TAIPEI);
+                if (now.toLocalDate().isAfter(day) || !now.toLocalTime().isBefore(WAITING_ALERT_AFTER))
+                    alerter.alert("daily:" + day, "盤後工作 " + day + "：證交所日K到現在還沒更新，請確認；如果已經被下一個交易日蓋掉，要用 backfill 補");
                 return false;
             }
         }
@@ -166,10 +211,15 @@ public class AutoJob implements AutoRunner.Tasks {
             pendingPosts.remove(day);
             LOG.info("發文完成 {}（新發 {} 則）", day, n);
             recordRun("post", day, "DONE", "新發 " + n + " 則");
+            alerter.resolved("post:" + day, "發文 " + day + " 已完成");
             return true;
         } catch (RuntimeException | ThreadsException e) {
             LOG.error("發文失敗 {}，15 分鐘後重試（重啟後也會從資料庫重新組出貼文再發）", day, e);
             recordRun("post", day, "FAILED", describe(e));
+            alerter.alert("post:" + day, HttpThreadsClient.isTokenError(e)
+                    ? "發文 " + day + " 失敗：Threads token 已失效。請執行 threads_token.ps1 更新 .env，再執行 "
+                      + "docker compose --profile auto up -d scheduler；必須在下一個交易日 14:30 前補發"
+                    : "發文 " + day + " 失敗，15 分鐘後重試：" + describe(e));
             return false;
         }
     }
@@ -200,9 +250,12 @@ public class AutoJob implements AutoRunner.Tasks {
             for (LocalDate d = from; d.isBefore(target); d = d.plusDays(1)) {
                 if (calendar.isTradingDay(d) && !done.contains(d)) missed.add(d);
             }
-            if (!missed.isEmpty())
+            if (!missed.isEmpty()) {
                 LOG.warn("這些交易日的盤後工作沒有排程完成紀錄：{}。排程只會補 {}；如果沒有手動跑過，這幾天的訊號與貼文已經漏掉",
                         missed, target);
+                alerter.alert("missed:" + missed, "這些交易日的盤後工作沒有完成紀錄：" + missed + "。排程只會補 " + target
+                        + "；要補的話必須在下一次盤後工作之前手動執行 daily");
+            }
         } catch (Exception e) {
             LOG.warn("無法檢查漏跑的交易日：{}", e.getMessage());
         }

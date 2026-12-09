@@ -31,5 +31,5 @@ public final class Signal {
     public double nextOpen, nextHigh, nextLow, nextClose;
     public double rOpen, rHigh, rLow, rClose;
     public String limitFlag = "";
-    public boolean vote;                    // 隔日開盤報酬率 > 0
+    public boolean vote;                    // 獲利（ResearchPipeline.isWin：VOTE-001 / VOTE-002）
 }

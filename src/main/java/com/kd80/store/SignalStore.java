@@ -19,6 +19,18 @@ public interface SignalStore {
 
     List<Signal> allSignals();
 
+    /** signalDate 當天建立、還在等結果（WAITING）的訊號。每天結算只查一次，不必載入全部訊號。 */
+    default List<Signal> waiting(LocalDate signalDate) {
+        return allSignals().stream().filter(s -> s.status == Signal.Status.WAITING && s.signalDate.equals(signalDate)).toList();
+    }
+
+    /**
+     * 在同一個交易裡執行 work：全部寫入或全部不寫入（TX-001）。用在每檔股票的每日處理，
+     * 避免「已鎖定卻沒建訊號」「已結算卻沒投票」這種寫到一半的狀態。可以巢狀呼叫（內層併入外層）。
+     * 記憶體版沒有交易，直接執行。
+     */
+    default void atomically(Runnable work) { work.run(); }
+
     /** 以（訊號編號, 分類）為唯一鍵。回傳 false 代表已經投過，票數不增加。 */
     boolean addVote(String signalId, String category, String bucketCode);
 

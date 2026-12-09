@@ -17,6 +17,7 @@ import com.kd80.publish.*;
 import com.kd80.report.DailyRun;
 import com.kd80.report.DayReport;
 import com.kd80.report.DayReportBuilder;
+import com.kd80.report.Performance;
 import com.kd80.report.PostComposer;
 import com.kd80.scheduler.AutoRunner;
 import com.kd80.scheduler.TradingCalendar;
@@ -68,6 +69,10 @@ public final class TestRunner {
         tradingCalendar();
         autoRunner();
         winRule();
+        performance();
+        reportStats(fx);
+        transactions(fx);
+        alerter();
         twseDaily();
         quoteRules(fx);
         fugle();
@@ -157,7 +162,7 @@ public final class TestRunner {
             for (LocalDate d : src.tradingDays()) {
                 pipe.runDay(d);
                 if (pipe.dayNumber(d) < 1) continue;
-                List<String> got = PostComposer.compose(DayReportBuilder.build(store, d, pipe.dayNumber(d)));
+                List<String> got = PostComposer.compose(DayReportBuilder.build(store, src, d, pipe.dayNumber(d)));
                 List<String> exp = expectedPosts.get(d.toString());
                 totalPosts += got.size();
                 if (!got.equals(exp)) {
@@ -212,7 +217,7 @@ public final class TestRunner {
                 pipe.warmUp(d);
                 eq(before, snapshot(store), "seed " + seed + " " + d + " 暖機不得寫入");
                 pipe.runDay(d);
-                List<String> got = PostComposer.compose(DayReportBuilder.build(store, d, pipe.dayNumber(d)));
+                List<String> got = PostComposer.compose(DayReportBuilder.build(store, src, d, pipe.dayNumber(d)));
                 if (V3_FIXTURES) eq(expectedPosts.get(d.toString()), got, "seed " + seed + " " + d + " 重啟後貼文");
                 pipe.warmUp(d);                                                      // 重複暖機無副作用
             }
@@ -237,11 +242,16 @@ public final class TestRunner {
     static void postFormat() {
         section("戰報格式（DAY 編號、0 值統計、勝率、無資料區塊不出現）");
         List<String> empty = PostComposer.compose(new DayReport(LocalDate.of(2026, 12, 1), 1, List.of(), 12, List.of(), Map.of(), 0, 0));
-        eq("今日戰報 12/01 DAY 1\n\n股數：0 / 12", empty.get(0), "沒有選股時主文只剩標題與股數");
-        check(empty.stream().noneMatch(p -> p.contains("無") || p.contains("報酬") || p.contains("今日選股")), "沒有資料的區塊整段不出現");
+        eq("今日戰報 12/01 DAY 1\n※ 公開研究紀錄，非投資建議\n\n股數：0 / 12", empty.get(0), "沒有選股時主文只剩標題、免責聲明與股數");
+        check(empty.stream().noneMatch(p -> p.contains("今日選股") || p.startsWith("報酬")), "沒有資料的區塊整段不出現");
+        eq("績效（每筆扣交易成本 0.585%，隔日開盤賣出）\n尚無已結算交易", empty.get(1), "沒有已結算交易時績效只有一行說明");
         check(empty.stream().anyMatch(p -> p.contains("統計：累計交易 0 筆／獲利 0 筆，勝率 0%")), "統計標題含累計交易、獲利與勝率");
         check(empty.stream().noneMatch(p -> p.contains("續")), "不出現「續」");
-        check(empty.stream().anyMatch(p -> p.contains("　０　量減 50% 以上")), "0 值統計照常顯示");
+        check(empty.stream().anyMatch(p -> p.contains("　０／　０　量減 50% 以上")), "0 值統計照常顯示（獲利／交易）");
+        Map<String, Map<String, DayReport.Cell>> cells = Map.of(Buckets.VOLUME, Map.of("UP_0_10", new DayReport.Cell(2, 5)));
+        List<String> withCells = PostComposer.compose(new DayReport(LocalDate.of(2026, 12, 1), 1, List.of(), 12, List.of(), cells, 2, 5));
+        check(withCells.stream().anyMatch(p -> p.contains("　２／　５　量增 0～10%")), "每格顯示獲利／交易筆數");
+        check(withCells.stream().anyMatch(p -> p.contains("　０／　０　量減 50% 以上")), "沒有交易的格子顯示 0／0");
         check(empty.stream().noneMatch(p -> p.contains("1/2") || p.contains("2/2")), "統計沒有分頁編號");
         List<String> withWins = PostComposer.compose(new DayReport(LocalDate.of(2026, 12, 1), 1, List.of(), 12, List.of(), Map.of(), 3, 12));
         check(withWins.stream().anyMatch(p -> p.contains("統計：累計交易 12 筆／獲利 3 筆，勝率 25%")), "勝率 = 獲利 ÷ 已結算交易");
@@ -256,7 +266,7 @@ public final class TestRunner {
         }
         List<String> many = PostComposer.compose(new DayReport(LocalDate.of(2026, 12, 3), 3, picks, 73, results, Map.of(), 0, 0));
         check(many.stream().allMatch(p -> p.codePointCount(0, p.length()) <= 500), "選股很多時每則仍不超過 500 字");
-        eq("今日戰報 12/03 DAY 3\n\n股數：53 / 73", many.get(0), "選股區塊放不下時主文只有標題與股數");
+        eq("今日戰報 12/03 DAY 3\n※ 公開研究紀錄，非投資建議\n\n股數：53 / 73", many.get(0), "選股區塊放不下時主文只有標題、免責聲明與股數");
         String joined = String.join("\n\n", many);
         for (DayReport.Pick p : picks) eq(1, (int) many.stream().filter(t -> t.contains(p.code() + "\n漲跌幅：+1.50%\n成本價：100.00\nK值：85.00")).count(), "每檔選股完整出現一次 " + p.code());
         for (DayReport.Result x : results) check(joined.contains(x.code() + "\n開盤報酬率"), "每筆報酬都在且沒被切開 " + x.code());
@@ -277,7 +287,7 @@ public final class TestRunner {
         for (LocalDate d : days) {
             continuous.runDay(d);
             if (d.isBefore(start)) continue;
-            List<String> expected = PostComposer.compose(DayReportBuilder.build(continuousStore, d, continuous.dayNumber(d)));
+            List<String> expected = PostComposer.compose(DayReportBuilder.build(continuousStore, full, d, continuous.dayNumber(d)));
             // 模擬資料的日期可能跳過平日，所以允許缺日
             same &= expected.equals(DailyRun.run(until(full, d), store, TradingCalendar.weekdaysOnly(), start, d, true));
         }
@@ -787,6 +797,12 @@ public final class TestRunner {
                 else resp = "{\"id\":\"C" + creates.incrementAndGet() + "\"}";
             } else if (path.endsWith("/threads_publish")) resp = "{\"id\":\"P" + publishes.incrementAndGet() + "\"}";
             else if (path.endsWith("/refresh_access_token")) resp = "{\"access_token\":\"NEWTOKEN\",\"token_type\":\"bearer\",\"expires_in\":5184000}";
+            else if (path.endsWith("/v1.0/me")) {
+                if (ex.getRequestURI().getQuery().contains("access_token=BAD")) {
+                    code = 400;
+                    resp = "{\"error\":{\"message\":\"Error validating access token\",\"type\":\"OAuthException\",\"code\":190}}";
+                } else resp = "{\"id\":\"U1\"}";
+            }
             else { code = 404; resp = "{}"; }
             byte[] b = resp.getBytes(StandardCharsets.UTF_8);
             ex.sendResponseHeaders(code, b.length);
@@ -817,6 +833,12 @@ public final class TestRunner {
             check(bodies.get(0).contains("text=主文：今日戰報 價格 +1.23%"), "中文與符號沒有被破壞");
             eq("NEWTOKEN", api.refreshToken(), "刷新 token");
             eq("NEWTOKEN", api.currentToken(), "刷新後客戶端改用新 token");
+            boolean tokenOk = true;
+            try { api.checkToken(); } catch (ThreadsException e) { tokenOk = false; }
+            check(tokenOk, "token 有效時檢查通過");
+            try { new HttpThreadsClient(base, "U1", "BAD").checkToken(); check(false, "token 失效要丟例外"); }
+            catch (ThreadsException e) { check(HttpThreadsClient.isTokenError(e), "辨識出 token 失效（code 190）"); }
+            check(!HttpThreadsClient.isTokenError(new ThreadsException("連線失敗：timeout")), "連線失敗不算 token 失效");
         } finally {
             srv.stop(0);
         }
@@ -848,6 +870,172 @@ public final class TestRunner {
         check(ResearchPipeline.isWin(0.61, from), "12/09 起結算：+0.61% 算獲利");
         check(ResearchPipeline.isWin(0.61, from.plusYears(1)), "之後的日子一樣適用");
         check(!ResearchPipeline.isWin(-1, from), "虧損不算獲利");
+    }
+
+    // ---------- 績效（PERF-001）----------
+    static Performance.Trade trade(String settle, double rOpen, double rClose, boolean win, double bench, boolean fromClose, boolean limitUp) {
+        LocalDate d = LocalDate.parse(settle);
+        return new Performance.Trade(d.minusDays(1), d, rOpen, rClose, win, bench, Double.isNaN(bench) ? Double.NaN : 0.25, fromClose, limitUp);
+    }
+
+    static boolean near(double a, double b) { return Math.abs(a - b) < 1e-9; }
+
+    static void performance() {
+        section("績效統計（淨報酬、信賴區間、基準、回撤）");
+        double[] w = Performance.wilson(12, 20);
+        check(Math.abs(w[0] - 38.66) < 0.05 && Math.abs(w[1] - 78.12) < 0.05, "Wilson 95%：12/20 ≈ 38.7%～78.1%（methodology 5.4 的例子）");
+        double[] w0 = Performance.wilson(0, 10);
+        check(w0[0] == 0 && w0[1] > 25 && w0[1] < 35, "0/10 下限為 0");
+        check(Double.isNaN(Performance.wilson(0, 0)[0]), "n = 0 沒有區間");
+
+        List<Performance.Trade> ts = List.of(
+                trade("2026-12-01", 2.585, 1.585, true, 0.5, false, false),    // 淨 +2
+                trade("2026-12-01", -0.415, 0.585, false, 0.5, true, false),   // 淨 −1
+                trade("2026-12-02", 0.585, -0.415, false, -1, false, true),    // 淨 0
+                trade("2026-12-03", -2.415, 0.585, false, Double.NaN, false, false)); // 淨 −3，沒有基準
+        Performance.Stats p = Performance.compute(ts);
+        eq(4, p.n(), "筆數");
+        eq(1, p.wins(), "獲利筆數");
+        check(near(-0.5, p.meanNet()), "平均淨報酬（期望值）= (2 − 1 + 0 − 3) ÷ 4");
+        check(near(-0.5, p.medianNet()), "中位數 = (−1 + 0) ÷ 2");
+        check(near(2, p.avgGain()), "平均獲利只算淨報酬 > 0");
+        check(near(-4 / 3.0, p.avgLoss()), "平均虧損算淨報酬 ≤ 0");
+        check(near(-3, p.worstNet()), "最大單筆虧損");
+        check(near(0, p.meanNetClose()), "持有到收盤的平均淨報酬");
+        check(near((0.5 + 0.5 - 1) / 3, p.benchMean()), "基準只算有資料的交易");
+        check(near(((2.585 - 0.5) + (-0.415 - 0.5) + (0.585 + 1)) / 3, p.excess()), "超額報酬 = 毛報酬 − 基準");
+        check(near(25, p.benchWin()), "基準勝率");
+        // 權益：12/01 平均 +0.5% → 12/02 0% → 12/03 −3%
+        check(near((1.005 * 0.97 - 1) * 100, p.cumulative()), "累積報酬：同一天等權、逐日複利");
+        check(near(-3, p.maxDrawdown()), "最大回撤");
+        eq(new Performance.Group(1, 0), p.fromClose(), "收盤觸發子群組");
+        eq(new Performance.Group(1, 0), p.limitUp(), "訊號日漲停子群組");
+        eq(new Performance.Group(3, 1), p.excludingLimitUp(), "排除漲停後");
+        eq(0, Performance.Stats.EMPTY.n(), "沒有交易");
+
+        String post = PostComposer.compose(new DayReport(LocalDate.of(2026, 12, 3), 3, List.of(), 4, List.of(), Map.of(), 1, 4, p)).get(1);
+        check(post.startsWith("績效（每筆扣交易成本 0.585%，隔日開盤賣出）"), "績效是第 2 則");
+        check(post.contains("勝率 25%（95% 信賴區間 "), "顯示勝率與信賴區間");
+        check(post.contains("平均 −0.50%　中位數 −0.50%"), "平均與中位數");
+        check(post.contains("最大單筆虧損 −3.00%"), "最大單筆虧損");
+        check(post.contains("基準：同日全市場隔夜 0.00%（勝率 25%）"), "基準" + post);
+        check(post.contains("收盤觸發 1 筆，勝率 0%"), "收盤觸發");
+        check(post.contains("訊號日收漲停 1 筆，排除後勝率 33.3%"), "漲停排除後勝率");
+        check(post.codePointCount(0, post.length()) <= PostComposer.LIMIT, "績效不超過 500 字");
+        double[] b = Performance.benchmark(List.of(1.0, 0.5, -1.0, 0.7), LocalDate.of(2026, 12, 9));
+        check(near(0.3, b[0]) && near(0.5, b[1]), "全市場基準：平均、超過 0.6% 的比例");
+    }
+
+    /** 用模擬資料跑完整流程，檢查戰報統計和訊號資料一致。 */
+    static void reportStats(String fx) throws Exception {
+        section("戰報統計與訊號一致（每格獲利／交易）");
+        for (int seed = 1; seed <= 8; seed++) {
+            CsvMarketData src = new CsvMarketData(Path.of(fx, "bars_" + seed + ".csv"));
+            InMemorySignalStore store = new InMemorySignalStore();
+            ResearchPipeline pipe = new ResearchPipeline(src, store, src.tradingDays().get(60));
+            pipe.runAll();
+            LocalDate last = src.tradingDays().get(src.tradingDays().size() - 1);
+            DayReport r = DayReportBuilder.build(store, src, last, pipe.dayNumber(last));
+            String tag = "seed " + seed;
+            eq(r.settledSignals(), r.perf().n(), tag + " 績效筆數 = 已結算交易數");
+            eq(r.winCount(), r.perf().wins(), tag + " 績效獲利筆數 = 勝率的獲利筆數");
+            for (String cat : Buckets.ALL.keySet()) {
+                Map<String, DayReport.Cell> m = r.buckets().getOrDefault(cat, Map.of());
+                int total = m.values().stream().mapToInt(DayReport.Cell::total).sum();
+                int wins = m.values().stream().mapToInt(DayReport.Cell::wins).sum();
+                if (!cat.equals(Buckets.FIB)) {
+                    eq(r.settledSignals(), total, tag + " " + cat + " 各格交易數加總 = 已結算交易數");
+                    eq(r.winCount(), wins, tag + " " + cat + " 各格獲利數加總 = 獲利數");
+                }
+                check(m.values().stream().allMatch(c -> c.wins() <= c.total()), tag + " " + cat + " 獲利 ≤ 交易");
+            }
+            if (r.settledSignals() > 0) check(!Double.isNaN(r.perf().benchMean()), tag + " 有全市場基準");
+            for (String p : PostComposer.compose(r)) check(p.codePointCount(0, p.length()) <= 500, tag + " 每則不超過 500 字");
+        }
+    }
+
+    /** 每檔股票的處理在 store.atomically 裡；待結算訊號一天只查一次。 */
+    static void transactions(String fx) throws Exception {
+        section("每檔股票一個交易、結算只查一次");
+        CsvMarketData src = new CsvMarketData(Path.of(fx, "bars_4.csv"));
+        int[] depth = {0}, calls = {0}, outside = {0}, waitingCalls = {0}, allCalls = {0};
+        InMemorySignalStore inner = new InMemorySignalStore();
+        com.kd80.store.SignalStore store = new com.kd80.store.SignalStore() {
+            void guard() { if (depth[0] == 0) outside[0]++; }
+            public boolean isLocked(String c) { return inner.isLocked(c); }
+            public void setLocked(String c, boolean l) { guard(); inner.setLocked(c, l); }
+            public Signal insertIfAbsent(Signal s) { guard(); return inner.insertIfAbsent(s); }
+            public void saveResult(Signal s) { guard(); inner.saveResult(s); }
+            public List<Signal> allSignals() { allCalls[0]++; return inner.allSignals(); }
+            public List<Signal> waiting(LocalDate d) { waitingCalls[0]++; return inner.waiting(d); }
+            public boolean addVote(String id, String c, String b) { guard(); return inner.addVote(id, c, b); }
+            public Map<String, Map<String, Integer>> tally() { return inner.tally(); }
+            public void log(LocalDate d, String c, String e) { guard(); inner.log(d, c, e); }
+            public List<String> events() { return inner.events(); }
+            public void atomically(Runnable w) { calls[0]++; depth[0]++; try { w.run(); } finally { depth[0]--; } }
+        };
+        ResearchPipeline pipe = new ResearchPipeline(src, store, src.tradingDays().get(60));
+        pipe.runAll();
+        check(!inner.allSignals().isEmpty(), "有建立訊號");
+        eq(0, outside[0], "所有寫入都在交易裡");
+        eq(src.tradingDays().size() * src.stocks().size(), calls[0], "每天每檔各一個交易");
+        eq(src.tradingDays().size() - 1, waitingCalls[0], "每天只查一次待結算訊號（第一天沒有前一天）");
+        eq(0, allCalls[0], "流程不再載入全部訊號");
+
+        // 交易內失敗：例外往外丟，流程中止（JDBC 版會整檔 rollback）
+        InMemorySignalStore boomInner = new InMemorySignalStore();
+        com.kd80.store.SignalStore boom = new com.kd80.store.SignalStore() {
+            public boolean isLocked(String c) { return boomInner.isLocked(c); }
+            public void setLocked(String c, boolean l) { throw new IllegalStateException("資料庫斷線"); }
+            public Signal insertIfAbsent(Signal s) { return boomInner.insertIfAbsent(s); }
+            public void saveResult(Signal s) { boomInner.saveResult(s); }
+            public List<Signal> allSignals() { return boomInner.allSignals(); }
+            public boolean addVote(String id, String c, String b) { return boomInner.addVote(id, c, b); }
+            public Map<String, Map<String, Integer>> tally() { return boomInner.tally(); }
+            public void log(LocalDate d, String c, String e) { boomInner.log(d, c, e); }
+            public List<String> events() { return boomInner.events(); }
+        };
+        refused(() -> new ResearchPipeline(src, boom, src.tradingDays().get(60)).runAll(), "寫入失敗時例外不會被吞掉");
+    }
+
+    // ---------- 失敗推播（本機假伺服器）----------
+    static void alerter() throws Exception {
+        section("失敗推播（webhook、Telegram、去重、恢復通知）");
+        List<String> got = Collections.synchronizedList(new ArrayList<>());
+        HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        srv.createContext("/", ex -> {
+            String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            got.add(ex.getRequestURI().getPath() + " " + body);
+            int code = body.contains("FAIL") ? 500 : 200;
+            ex.sendResponseHeaders(code, -1);
+            ex.close();
+        });
+        srv.start();
+        try {
+            String base = "http://127.0.0.1:" + srv.getAddress().getPort();
+            check(!com.kd80.alert.Alerter.fromEnv(Map.of()).enabled(), "沒有設定時不推播");
+            check(!com.kd80.alert.Alerter.fromEnv(Map.of("KD80_ALERT_TELEGRAM_TOKEN", "T")).enabled(), "Telegram 缺 chat id 時不啟用");
+            com.kd80.alert.Alerter a = com.kd80.alert.Alerter.fromEnv(Map.of("KD80_ALERT_WEBHOOK_URL", base + "/hook",
+                    "KD80_ALERT_TELEGRAM_TOKEN", "123:ABC", "KD80_ALERT_TELEGRAM_CHAT_ID", "42"), base);
+            check(a.enabled(), "設定後啟用");
+            check(a.alert("post:2026-12-09", "發文失敗 \"quoted\"\n第二行"), "第一次推播");
+            check(!a.alert("post:2026-12-09", "發文失敗（重試）"), "同一個 key 不重複推");
+            eq(2, got.size(), "兩個管道各一則");
+            String hook = got.stream().filter(s -> s.startsWith("/hook ")).findFirst().orElse("");
+            check(hook.contains("\"content\":\"[KD80] ⚠️ 發文失敗 \\\"quoted\\\"\\n第二行\""), "webhook 是合法 JSON（引號、換行跳脫）" + hook);
+            check(hook.contains("\"text\":"), "webhook 同時帶 Slack 的 text 欄位");
+            String tg = got.stream().filter(s -> s.startsWith("/bot123:ABC/sendMessage ")).findFirst().orElse("");
+            check(tg.contains("chat_id=42&text="), "Telegram 帶 chat id");
+            a.resolved("post:2026-12-09", "發文已完成");
+            eq(4, got.size(), "恢復時各推一則");
+            check(got.get(2).contains("✅") || got.get(3).contains("✅"), "恢復通知");
+            a.resolved("post:2026-12-09", "再一次");
+            eq(4, got.size(), "已恢復的不再推");
+            check(a.alert("post:2026-12-09", "又失敗"), "恢復後再失敗會再推");
+            check(a.alert("x", "FAIL"), "管道回應錯誤時不丟例外");
+        } finally {
+            srv.stop(0);
+        }
     }
 
     static void autoRunner() {

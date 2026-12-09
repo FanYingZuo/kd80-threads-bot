@@ -1,5 +1,6 @@
 package com.kd80.spring;
 
+import com.kd80.alert.Alerter;
 import com.kd80.publish.*;
 import com.kd80.store.JdbcSignalStore;
 import com.kd80.store.SignalStore;
@@ -31,4 +32,7 @@ public class Kd80Config {
     }
 
     @Bean ThreadsPublisher publisher(HttpThreadsClient api, PostLedger ledger) { return new ThreadsPublisher(api, ledger); }
+
+    /** 失敗推播：KD80_ALERT_WEBHOOK_URL、KD80_ALERT_TELEGRAM_TOKEN + KD80_ALERT_TELEGRAM_CHAT_ID（都沒設定就不推）。 */
+    @Bean Alerter alerter() { return Alerter.fromEnv(System.getenv()); }
 }

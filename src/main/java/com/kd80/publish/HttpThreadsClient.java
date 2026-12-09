@@ -58,6 +58,21 @@ public final class HttpThreadsClient implements ThreadsApi {
 
     public String currentToken() { return token; }
 
+    /**
+     * 確認 token 還能用（GET /v1.0/me）。失效時丟出例外，訊息含 Threads 的錯誤內容。
+     * 排程在盤中先檢查一次，token 失效可以在 14:30 發文前就收到通知。
+     */
+    public void checkToken() throws ThreadsException {
+        String url = baseUrl + "/v1.0/me?fields=id&access_token=" + URLEncoder.encode(token, StandardCharsets.UTF_8);
+        idOf(send(HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(20)).GET().build()));
+    }
+
+    /** Threads 回應是不是「token 失效／過期」（OAuthException，code 190）。 */
+    public static boolean isTokenError(Throwable e) {
+        String m = String.valueOf(e.getMessage());
+        return m.contains("\"code\":190") || m.contains("OAuthException");
+    }
+
     private String post(String path, Map<String, String> form) throws ThreadsException {
         StringBuilder sb = new StringBuilder();
         form.forEach((k, v) -> {

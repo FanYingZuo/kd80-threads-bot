@@ -3,6 +3,8 @@ package com.kd80.store;
 import com.kd80.domain.Signal;
 import com.kd80.indicator.IndicatorSnapshot;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.*;
 import java.time.LocalDate;
 import java.util.*;
@@ -11,14 +13,52 @@ import java.util.function.Supplier;
 /**
  * MySQL 版 SignalStore（只用 java.sql，不依賴任何套件）。
  * 已在 MySQL 8.0.46 用 8 組模擬資料驗證過，貼文和預期結果逐字相同。
- * 每個方法各自取一條連線、自動 commit；insertIfAbsent 內是一個交易。
+ * 每個方法各自取一條連線、自動 commit；insertIfAbsent、saveResult 內各是一個交易。
+ * 在 {@link #atomically} 裡呼叫時，所有方法共用同一條連線與同一個交易（TX-001）。
  */
 public final class JdbcSignalStore implements SignalStore {
     private static final String CALC_VERSION = "v4";   // v4：解鎖 50 → 60；收盤 K ≥ 80 也可建訊號（無盤中值時盤中欄位以收盤代替）。v3：量足門檻 1000 → 500 張（v2 是 1000 張；v1 是固定 13:00 快照）
     private final Supplier<Connection> connections;
+    /** 目前執行緒的交易連線；不在交易中為 null。 */
+    private final ThreadLocal<Connection> tx = new ThreadLocal<>();
 
     /** @param connections 每次呼叫回傳一條新連線（例如 DriverManager 或連線池），本類別負責關閉 */
     public JdbcSignalStore(Supplier<Connection> connections) { this.connections = connections; }
+
+    /**
+     * 取得連線。在交易中回傳交易連線的包裝：close、commit、rollback、setAutoCommit 都不做事，
+     * 交由 {@link #atomically} 決定整個交易要 commit 或 rollback。
+     */
+    private Connection conn() {
+        Connection t = tx.get();
+        if (t == null) return connections.get();
+        return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
+                (proxy, m, args) -> switch (m.getName()) {
+                    case "close", "commit", "rollback", "setAutoCommit" -> null;
+                    default -> {
+                        try { yield m.invoke(t, args); }
+                        catch (InvocationTargetException e) { throw e.getCause(); }
+                    }
+                });
+    }
+
+    @Override public void atomically(Runnable work) {
+        if (tx.get() != null) { work.run(); return; }          // 巢狀：併入外層交易
+        try (Connection c = connections.get()) {
+            c.setAutoCommit(false);
+            tx.set(c);
+            try {
+                work.run();
+                c.commit();
+            } catch (RuntimeException | Error e) {
+                try { c.rollback(); } catch (SQLException r) { e.addSuppressed(r); }
+                throw e;
+            } finally {
+                tx.remove();
+                c.setAutoCommit(true);                          // 連線池重複使用前恢復
+            }
+        } catch (SQLException e) { throw wrap(e); }
+    }
 
     private RuntimeException wrap(SQLException e) { return new IllegalStateException("資料庫錯誤：" + e.getMessage(), e); }
 
@@ -54,7 +94,7 @@ public final class JdbcSignalStore implements SignalStore {
     }
 
     @Override public boolean isLocked(String code) {
-        try (Connection c = connections.get(); PreparedStatement ps = c.prepareStatement(
+        try (Connection c = conn(); PreparedStatement ps = c.prepareStatement(
                 "SELECT t.is_locked FROM stock_trigger_states t JOIN stocks s ON s.id=t.stock_id WHERE s.stock_code=?")) {
             ps.setString(1, code);
             try (ResultSet rs = ps.executeQuery()) { return rs.next() && rs.getInt(1) == 1; }
@@ -62,7 +102,7 @@ public final class JdbcSignalStore implements SignalStore {
     }
 
     @Override public void setLocked(String code, boolean locked) {
-        try (Connection c = connections.get()) {
+        try (Connection c = conn()) {
             long sid = stockId(c, code, null);
             try (PreparedStatement ps = c.prepareStatement(
                     "INSERT INTO stock_trigger_states(stock_id,is_locked) VALUES (?,?) " +
@@ -74,7 +114,7 @@ public final class JdbcSignalStore implements SignalStore {
     }
 
     @Override public Signal insertIfAbsent(Signal s) {
-        try (Connection c = connections.get()) {
+        try (Connection c = conn()) {
             c.setAutoCommit(false);
             try {
                 long sid = stockId(c, s.stockCode, s.stockName);
@@ -146,8 +186,39 @@ public final class JdbcSignalStore implements SignalStore {
     }
 
     private Signal read(Connection c, ResultSet rs) throws SQLException {
+        Signal s = readRow(rs);
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT indicator_code,bucket_code FROM signal_buckets WHERE signal_id=? ORDER BY indicator_code")) {
+            ps.setLong(1, rs.getLong("id"));
+            try (ResultSet b = ps.executeQuery()) { while (b.next()) s.buckets.put(b.getString(1), b.getString(2)); }
+        }
+        return s;
+    }
+
+    /** 一次查出多筆訊號：分類一次全部讀進來，避免每筆訊號各查一次（N+1）。 */
+    private List<Signal> readAll(Connection c, String where, Object... params) throws SQLException {
+        Map<Long, Signal> byId = new LinkedHashMap<>();
+        try (PreparedStatement ps = c.prepareStatement(SELECT_SIGNAL + where + " ORDER BY g.id")) {
+            for (int i = 0; i < params.length; i++) ps.setObject(i + 1, params[i]);
+            try (ResultSet rs = ps.executeQuery()) { while (rs.next()) byId.put(rs.getLong("id"), readRow(rs)); }
+        }
+        if (byId.isEmpty()) return new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT b.signal_id,b.indicator_code,b.bucket_code FROM signal_buckets b JOIN signals g ON g.id=b.signal_id "
+                        + where + " ORDER BY b.signal_id,b.indicator_code")) {
+            for (int i = 0; i < params.length; i++) ps.setObject(i + 1, params[i]);
+            try (ResultSet b = ps.executeQuery()) {
+                while (b.next()) {
+                    Signal s = byId.get(b.getLong(1));
+                    if (s != null) s.buckets.put(b.getString(2), b.getString(3));
+                }
+            }
+        }
+        return new ArrayList<>(byId.values());
+    }
+
+    private Signal readRow(ResultSet rs) throws SQLException {
         Signal s = new Signal();
-        long id = rs.getLong("id");
         s.id = rs.getString("signal_no"); s.stockCode = rs.getString("stock_code"); s.stockName = rs.getString("stock_name");
         s.signalDate = rs.getDate("signal_date").toLocalDate();
         s.k1300 = rs.getDouble("k_1300"); s.d1300 = rs.getDouble("d_1300"); s.rsv1300 = rs.getDouble("rsv_1300");
@@ -162,16 +233,11 @@ public final class JdbcSignalStore implements SignalStore {
             s.rLow = rs.getDouble("return_low"); s.rClose = rs.getDouble("return_close");
             s.limitFlag = rs.getString("limit_flag"); s.vote = rs.getInt("vote_eligible") == 1;
         }
-        try (PreparedStatement ps = c.prepareStatement(
-                "SELECT indicator_code,bucket_code FROM signal_buckets WHERE signal_id=? ORDER BY indicator_code")) {
-            ps.setLong(1, id);
-            try (ResultSet b = ps.executeQuery()) { while (b.next()) s.buckets.put(b.getString(1), b.getString(2)); }
-        }
         return s;
     }
 
     @Override public void saveResult(Signal s) {
-        try (Connection c = connections.get()) {
+        try (Connection c = conn()) {
             c.setAutoCommit(false);
             try {
                 long id = idOf(c, s.id);
@@ -204,16 +270,19 @@ public final class JdbcSignalStore implements SignalStore {
     }
 
     @Override public List<Signal> allSignals() {
-        try (Connection c = connections.get(); Statement st = c.createStatement();
-             ResultSet rs = st.executeQuery(SELECT_SIGNAL + "ORDER BY g.id")) {
-            List<Signal> out = new ArrayList<>();
-            while (rs.next()) out.add(read(c, rs));
-            return out;
+        try (Connection c = conn()) {
+            return readAll(c, "");
+        } catch (SQLException e) { throw wrap(e); }
+    }
+
+    @Override public List<Signal> waiting(LocalDate signalDate) {
+        try (Connection c = conn()) {
+            return readAll(c, "WHERE g.signal_date=? AND g.status='WAITING'", java.sql.Date.valueOf(signalDate));
         } catch (SQLException e) { throw wrap(e); }
     }
 
     @Override public boolean addVote(String signalId, String category, String bucketCode) {
-        try (Connection c = connections.get()) {
+        try (Connection c = conn()) {
             long id = idOf(c, signalId);
             try (PreparedStatement ps = c.prepareStatement(
                     "INSERT IGNORE INTO signal_votes(signal_id,indicator_code,bucket_code) VALUES (?,?,?)")) {
@@ -225,7 +294,7 @@ public final class JdbcSignalStore implements SignalStore {
 
     @Override public Map<String, Map<String, Integer>> tally() {
         Map<String, Map<String, Integer>> out = new LinkedHashMap<>();
-        try (Connection c = connections.get(); Statement st = c.createStatement();
+        try (Connection c = conn(); Statement st = c.createStatement();
              ResultSet rs = st.executeQuery("SELECT indicator_code,bucket_code,votes FROM v_vote_tally")) {
             while (rs.next()) out.computeIfAbsent(rs.getString(1), k -> new LinkedHashMap<>()).put(rs.getString(2), rs.getInt(3));
             return out;
@@ -233,7 +302,7 @@ public final class JdbcSignalStore implements SignalStore {
     }
 
     @Override public void log(LocalDate date, String code, String event) {
-        try (Connection c = connections.get()) {
+        try (Connection c = conn()) {
             long sid = stockId(c, code, null);
             try (PreparedStatement ps = c.prepareStatement(
                     "INSERT IGNORE INTO trigger_events(stock_id,event_date,event_type) VALUES (?,?,?)")) {
@@ -245,7 +314,7 @@ public final class JdbcSignalStore implements SignalStore {
 
     @Override public List<String> events() {
         List<String> out = new ArrayList<>();
-        try (Connection c = connections.get(); Statement st = c.createStatement();
+        try (Connection c = conn(); Statement st = c.createStatement();
              ResultSet rs = st.executeQuery("SELECT e.event_date,s.stock_code,e.event_type FROM trigger_events e " +
                      "JOIN stocks s ON s.id=e.stock_id ORDER BY e.id")) {
             while (rs.next()) out.add(rs.getDate(1).toLocalDate() + " " + rs.getString(2) + " " + rs.getString(3));

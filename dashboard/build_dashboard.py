@@ -17,6 +17,18 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "index.html")
 DB_CONTAINER = "kd80-db-1"
 SCHEDULER_CONTAINER = "kd80-scheduler-1"
+STATS_START = "2026-11-30"   # 與 DayReportBuilder.STATS_START 相同
+COST = "0.585"               # 與 Performance.ROUND_TRIP_COST 相同
+
+
+def wilson(wins: int, n: int, z: float = 1.959963984540054):
+    """勝率的 Wilson 95% 信賴區間（%）。"""
+    if n == 0:
+        return 0.0, 0.0
+    p = wins / n
+    center = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / (1 + z * z / n)
+    return max(0.0, center - half) * 100, min(1.0, center + half) * 100
 
 
 def mysql(sql: str):
@@ -120,9 +132,30 @@ def build():
         "JOIN stocks st ON st.id = s.stock_id ORDER BY r.next_date")
     results = table(["代號", "名稱", "結算日", "開", "高", "收", "開盤報酬%", "最高報酬%", "漲跌停"],
                     rows, "尚無結算（隔日資料還沒跑過）")
-    _, rows = mysql("SELECT indicator_code, bucket_code, votes FROM v_vote_tally "
-                    "ORDER BY indicator_code, bucket_code")
-    votes = table(["分類", "格子", "票數"], rows, "尚無投票")
+    # 每格「獲利／交易」（STAT-002）：只數獲利票看不出勝率，要同時看分母
+    settled_where = (f"s.status = 'DONE' AND s.signal_date >= '{STATS_START}'")
+    _, rows = mysql(
+        "SELECT b.indicator_code, b.bucket_code, SUM(r.vote_eligible), COUNT(*), "
+        "ROUND(100 * SUM(r.vote_eligible) / COUNT(*), 1), ROUND(AVG(r.return_open) - " + COST + ", 2) "
+        "FROM signal_buckets b JOIN signals s ON s.id = b.signal_id JOIN signal_results r ON r.signal_id = s.id "
+        f"WHERE {settled_where} GROUP BY b.indicator_code, b.bucket_code ORDER BY b.indicator_code, b.bucket_code")
+    votes = table(["分類", "格子", "獲利", "交易", "勝率%", "平均淨報酬%"], rows, "尚無已結算交易")
+
+    # ---- 績效（PERF-001）：淨報酬 = 毛報酬 − 0.585%
+    _, perf = mysql(
+        "SELECT COUNT(*), SUM(r.vote_eligible), ROUND(AVG(r.return_open) - " + COST + ", 2), "
+        "ROUND(MIN(r.return_open) - " + COST + ", 2), ROUND(AVG(r.return_close) - " + COST + ", 2) "
+        f"FROM signals s JOIN signal_results r ON r.signal_id = s.id WHERE {settled_where}")
+    n, wins, mean_net, worst, mean_close = (perf[0] if perf else ["0", "0", "NULL", "NULL", "NULL"])
+    n_i, w_i = int(n or 0), int(wins if wins not in ("NULL", "") else 0)
+    lo, hi = wilson(w_i, n_i)
+    perf_cards = "".join([
+        card("已結算交易", str(n_i), f"獲利 {w_i} 筆"),
+        card("勝率", f"{100 * w_i / n_i:.1f}%" if n_i else "—", f"95% 區間 {lo:.0f}～{hi:.0f}%" if n_i else ""),
+        card("平均淨報酬", f"{mean_net}%" if mean_net != "NULL" else "—", "隔日開盤賣出，每筆期望值"),
+        card("最大單筆虧損", f"{worst}%" if worst != "NULL" else "—", "淨報酬"),
+        card("持有到隔日收盤", f"{mean_close}%" if mean_close != "NULL" else "—", "平均淨報酬"),
+    ])
 
     # ---- 資料問題
     _, rows = mysql("SELECT issue_date, IFNULL(stock_id,'—'), error_type, detail, attempts, resolved "
@@ -175,11 +208,13 @@ pre {{ background:var(--bg); border:1px solid var(--line); border-radius:8px; pa
 <main>
   <div class="cards">{cards}</div>
 
+  <section><h2>績效（{STATS_START} 起、扣交易成本 {COST}%）</h2><div class="cards">{perf_cards}</div></section>
+
   <section><h2>訊號</h2>{signals}</section>
 
   <div class="grid2">
     <section><h2>結算與報酬</h2>{results}</section>
-    <section><h2>累積投票</h2>{votes}</section>
+    <section><h2>分類統計（獲利／交易）</h2>{votes}</section>
   </div>
 
   <div class="grid2">

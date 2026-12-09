@@ -37,10 +37,13 @@ public final class DailyRun {
         LocalDate start = days.stream().filter(d -> !d.isBefore(researchStart)).findFirst().orElseThrow();
         ResearchPipeline pipeline = new ResearchPipeline(src, store, start);
         // 還沒有任何紀錄：先推算研究開始前的鎖定狀態。有紀錄之後不再推算，才不會蓋掉實際判斷的結果
-        if (later == null) ResearchPipeline.lockedFromHistory(src, researchStart).forEach(code -> store.setLocked(code, true));
+        if (later == null) {
+            var seeded = ResearchPipeline.lockedFromHistory(src, researchStart);
+            store.atomically(() -> seeded.forEach(code -> store.setLocked(code, true)));
+        }
         pipeline.warmUp(day);
         pipeline.runDay(day);
-        return PostComposer.compose(DayReportBuilder.build(store, day, pipeline.dayNumber(day)));
+        return PostComposer.compose(DayReportBuilder.build(store, src, day, pipeline.dayNumber(day)));
     }
 
     /**
@@ -56,7 +59,7 @@ public final class DailyRun {
         if (!days.contains(day)) throw new IllegalStateException(day + " 沒有日K");
         LocalDate start = days.stream().filter(d -> !d.isBefore(researchStart)).findFirst().orElseThrow();
         int dayNumber = new ResearchPipeline(src, store, start).dayNumber(day);   // 建構子不會改動 store
-        return PostComposer.compose(DayReportBuilder.build(store, day, dayNumber));
+        return PostComposer.compose(DayReportBuilder.build(store, src, day, dayNumber));
     }
 
     /** 研究還沒開始：沒有任何訊號和事件紀錄。 */

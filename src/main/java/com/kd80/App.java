@@ -26,7 +26,7 @@ public final class App {
         for (LocalDate d : src.tradingDays()) {
             pipe.runDay(d);
             if (d.equals(show)) {
-                DayReport r = DayReportBuilder.build(store, d, pipe.dayNumber(d));
+                DayReport r = DayReportBuilder.build(store, src, d, pipe.dayNumber(d));
                 List<String> posts = PostComposer.compose(r);
                 for (int i = 0; i < posts.size(); i++) {
                     System.out.println("=== " + (i == 0 ? "主文" : "留言 " + i) + "（" + posts.get(i).length() + " / " + PostComposer.LIMIT + " 字）===");
