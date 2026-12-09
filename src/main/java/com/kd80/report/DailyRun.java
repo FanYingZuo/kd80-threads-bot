@@ -45,7 +45,7 @@ public final class DailyRun {
 
     /**
      * 用資料庫裡已經處理好的狀態重新組出某天的貼文，不重跑流程、不改動 store。
-     * 用在流程已完成、但貼文還沒發出去程式就重啟的情況（貼文原本只在記憶體）。
+     * 用在流程已完成、但貼文還沒發出去程式就重啟的情況（待發貼文平常放在記憶體）。
      * 統計是「目前」的累計值，所以 day 之後的日子已經處理過時拒絕執行，避免混入之後的資料。
      */
     public static List<String> composePosts(MarketDataSource src, SignalStore store, LocalDate researchStart, LocalDate day) {

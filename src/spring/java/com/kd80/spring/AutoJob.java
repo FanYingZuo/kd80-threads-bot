@@ -52,7 +52,7 @@ public class AutoJob implements AutoRunner.Tasks {
     private final LocalDate researchStart;
     private final LocalTime afterCloseAt;
     private final boolean dryRun;
-    /** 流程已完成但還沒發出去的貼文（只在記憶體，重啟後不會重發）。 */
+    /** 流程已完成但還沒發出去的貼文。重啟後會從資料庫重新組出（DailyRun.composePosts）。 */
     private final Map<LocalDate, List<String>> pendingPosts = new HashMap<>();
 
     public AutoJob(Supplier<Connection> connections, SignalStore store, ThreadsPublisher publisher,
@@ -168,8 +168,7 @@ public class AutoJob implements AutoRunner.Tasks {
             recordRun("post", day, "DONE", "新發 " + n + " 則");
             return true;
         } catch (RuntimeException | ThreadsException e) {
-            // 貼文只存在記憶體：程式在重試成功前重啟就不會再發，所以一定要留下錯誤紀錄
-            LOG.error("發文失敗 {}，稍後重試（貼文只在記憶體，重啟前沒發成功就要手動處理）", day, e);
+            LOG.error("發文失敗 {}，15 分鐘後重試（重啟後也會從資料庫重新組出貼文再發）", day, e);
             recordRun("post", day, "FAILED", describe(e));
             return false;
         }
@@ -177,7 +176,7 @@ public class AutoJob implements AutoRunner.Tasks {
 
     /**
      * 啟動時檢查有沒有漏跑的交易日。排程只會自動補「最近一個」目標日，更早漏掉的日子會被跳過，而且之後無法回頭補，
-     * 所以要大聲提醒。只檢查排程第一次成功之後的日子（之前的日子可能是手動 daily 跑的，沒有排程紀錄）。
+     * 所以要大聲提醒。只檢查排程第一次成功之後的日子；有事件或訊號紀錄的日子（手動 daily 跑過）也算處理過。
      */
     void warnMissedDays(LocalDateTime now) {
         try {
@@ -188,6 +187,13 @@ public class AutoJob implements AutoRunner.Tasks {
                 while (rs.next()) done.add(rs.getDate(1).toLocalDate());
             }
             if (done.isEmpty()) return;
+            // 手動 daily 跑過的日子沒有排程紀錄，但會留下事件或訊號，也算處理過
+            try (Connection c = connections.get();
+                 PreparedStatement ps = c.prepareStatement(
+                         "SELECT event_date FROM trigger_events UNION SELECT signal_date FROM signals");
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) done.add(rs.getDate(1).toLocalDate());
+            }
             LocalDate from = Collections.min(done).isBefore(researchStart) ? researchStart : Collections.min(done);
             LocalDate target = AutoRunner.afterCloseTarget(calendar, now, afterCloseAt);
             List<LocalDate> missed = new ArrayList<>();

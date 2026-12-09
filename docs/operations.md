@@ -81,7 +81,8 @@ WHERE d.job_name = 'daily' AND d.status = 'DONE' AND p.id IS NULL;
    - 完全沒有：排程那段時間沒有在執行（回到第 1、2 步）。
    - `daily = WAITING`：證交所日K還沒更新，會每 15 分鐘自動重試。
    - `daily = FAILED`：看 `note` 與 `logs/kd80-error.log` 的堆疊。
-   - `daily = DONE`、`post = FAILED`：發文失敗，常見原因是 token 過期（見下方）。
+   - `daily = DONE`、`post = FAILED`：發文失敗，常見原因是 token 失效（見下方）。修好後重啟排程，
+     會從資料庫重新組出貼文補發（已發的部分不會重複），但必須在下一個交易日 14:30 之前。
 4. **dry-run 有沒有開？** 啟動時的第一行會寫「dry-run（不發文）」或「正式發文」。
 
 ### 補救錯過的一天
@@ -93,11 +94,12 @@ WHERE d.job_name = 'daily' AND d.status = 'DONE' AND p.id IS NULL;
   必須在下一個交易日的盤後工作執行之前，先手動 `docker compose run --rm app daily 漏掉的日期`。
   排程啟動時會在錯誤日誌列出漏跑的日子。
 
-### Threads token 過期
+### Threads token 過期或失效
 
-長效 token 有效期 60 天。過期時 `post` 會失敗，錯誤日誌會出現 Threads API 的授權錯誤。
-重新執行 `threads_token.ps1` 取得新 token（會更新 `.env`），再重建 scheduler。
-建議在行事曆記下到期日，提前更新。
+長效 token 有效期 60 天；改密碼或 Meta 基於安全理由重設登入時也會提前失效
+（錯誤訊息：`The session has been invalidated...`）。此時 `post` 會失敗，錯誤日誌會出現 Threads API 的授權錯誤。
+重新執行 `threads_token.ps1` 取得新 token（會更新 `.env`），再執行
+`docker compose --profile auto up -d scheduler` 讓容器帶入新 token。建議在行事曆記下到期日，提前更新。
 
 ### 臨時停市（颱風假等）
 
