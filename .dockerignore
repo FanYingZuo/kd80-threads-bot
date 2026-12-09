@@ -6,6 +6,7 @@ target
 out
 testout
 *.log
+logs
 *.pem
 *.key
 *.p12

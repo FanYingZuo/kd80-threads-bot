@@ -6,7 +6,6 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 
 /**
  * 自動排程：定期看現在時間，決定要不要做事。不用「幾點觸發一次」的計時器，
@@ -27,17 +26,24 @@ public final class AutoRunner {
         boolean afterClose(LocalDate day);
     }
 
+    /** 排程紀錄。核心不依賴任何日誌套件；Spring 端接到 SLF4J，錯誤會保留完整的堆疊。 */
+    public interface Log {
+        void info(String message);
+        default void warn(String message) { info(message); }
+        default void error(String message, Throwable e) { info(message + "：" + e); }
+    }
+
     private final TradingCalendar calendar;
     private final LocalDate researchStart;
     private final LocalTime scanFrom, scanUntil, afterCloseAt;
     private final Tasks tasks;
-    private final Consumer<String> log;
+    private final Log log;
 
     private final Job scan = new Job(SCAN_RETRY), close = new Job(CLOSE_RETRY);
     private final Set<Integer> warnedYears = new HashSet<>();
 
     public AutoRunner(TradingCalendar calendar, LocalDate researchStart, LocalTime scanFrom, LocalTime scanUntil,
-                      LocalTime afterCloseAt, Tasks tasks, Consumer<String> log) {
+                      LocalTime afterCloseAt, Tasks tasks, Log log) {
         if (afterCloseAt.isBefore(scanUntil)) throw new IllegalArgumentException("盤後時間不能早於盤中查詢時段結束：" + afterCloseAt);
         this.calendar = calendar;
         this.researchStart = researchStart;
@@ -53,12 +59,18 @@ public final class AutoRunner {
         LocalDate today = now.toLocalDate();
         LocalTime time = now.toLocalTime();
         if (!calendar.covers(today.getYear()) && warnedYears.add(today.getYear()))
-            log.accept("警告：休市表沒有 " + today.getYear() + " 年的資料，請更新 holidays.txt");
+            log.warn("警告：休市表沒有 " + today.getYear() + " 年的資料，請更新 holidays.txt");
         boolean tradingToday = calendar.isTradingDay(today);
-        LocalDate target = tradingToday && !time.isBefore(afterCloseAt) ? today : calendar.previousTradingDay(today);
+        LocalDate target = afterCloseTarget(calendar, now, afterCloseAt);
         if (!target.isBefore(researchStart)) close.runIfDue(now, target, "盤後工作", () -> tasks.afterClose(target));
         if (tradingToday && !today.isBefore(researchStart) && !time.isBefore(scanFrom) && time.isBefore(scanUntil))
             scan.runIfDue(now, today, "盤中掃描", () -> tasks.scan(today));
+    }
+
+    /** 現在要處理哪一天的盤後工作：今天是交易日且已到盤後時間就是今天，否則是前一個交易日。 */
+    public static LocalDate afterCloseTarget(TradingCalendar calendar, LocalDateTime now, LocalTime afterCloseAt) {
+        LocalDate today = now.toLocalDate();
+        return calendar.isTradingDay(today) && !now.toLocalTime().isBefore(afterCloseAt) ? today : calendar.previousTradingDay(today);
     }
 
     /** 一種工作的完成狀態和重試間隔；換成新的日期時立刻可以執行。 */
@@ -74,13 +86,14 @@ public final class AutoRunner {
             tried = day;
             triedAt = now;
             String what = name + " " + day;
-            log.accept("開始" + what);
+            log.info("開始" + what);
             try {
                 boolean ok = work.getAsBoolean();
-                log.accept(what + (ok ? " 完成" : " 未完成，稍後重試"));
+                if (ok) log.info(what + " 完成");
+                else log.warn(what + " 未完成，" + retry.toMinutes() + " 分鐘後重試");
                 if (ok) done = day;
             } catch (RuntimeException e) {
-                log.accept(what + " 失敗，稍後重試：" + e.getMessage());
+                log.error(what + " 失敗，" + retry.toMinutes() + " 分鐘後重試", e);
             }
         }
     }
@@ -91,7 +104,7 @@ public final class AutoRunner {
             try {
                 tick(LocalDateTime.now(clock));
             } catch (Throwable e) {                 // 丟出例外會讓排程停掉
-                log.accept("排程錯誤：" + e);
+                log.error("排程錯誤", e);
             }
         }, 0, CHECK_EVERY.toSeconds(), TimeUnit.SECONDS);
     }

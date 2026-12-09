@@ -888,6 +888,24 @@ public final class TestRunner {
         uncovered.tick(LocalDate.of(2028, 3, 4).atTime(10, 0));
         uncovered.tick(LocalDate.of(2028, 3, 4).atTime(10, 1));
         eq(1L, logs.stream().filter(l -> l.contains("休市表沒有 2028")).count(), "缺年度只警告一次");
+
+        // 失敗時把例外本身交給紀錄（保留堆疊），不是只有訊息文字
+        List<Throwable> errors = new ArrayList<>();
+        AutoRunner.Log capture = new AutoRunner.Log() {
+            public void info(String m) { }
+            public void error(String m, Throwable e) { errors.add(e); }
+        };
+        new AutoRunner(cal, fri, LocalTime.of(13, 0), LocalTime.of(13, 25), LocalTime.of(14, 30), new AutoRunner.Tasks() {
+            public boolean scan(LocalDate d) { throw new IllegalStateException("斷線"); }
+            public boolean afterClose(LocalDate d) { throw new IllegalStateException("斷線"); }
+        }, capture).tick(mon.atTime(13, 0));
+        eq(2, errors.size(), "盤後工作和掃描的例外都交給紀錄");
+        check(errors.stream().allMatch(e -> e instanceof IllegalStateException && "斷線".equals(e.getMessage())), "紀錄收到原始例外");
+
+        LocalTime close = LocalTime.of(14, 30);
+        eq(mon, AutoRunner.afterCloseTarget(cal, mon.atTime(14, 30), close), "盤後時間到：目標是今天");
+        eq(fri, AutoRunner.afterCloseTarget(cal, mon.atTime(14, 29), close), "盤後時間前：目標是前一個交易日");
+        eq(fri, AutoRunner.afterCloseTarget(cal, fri.plusDays(1).atTime(20, 0), close), "週末：目標是週五");
         calls.clear();
     }
 

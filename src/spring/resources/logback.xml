@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  KD80 日誌設定（排程和單次指令共用）
+    logs/kd80.log        全部紀錄，每天換檔，保留 30 天
+    logs/kd80-error.log  只有 WARN 以上（含完整堆疊），保留 90 天；出事先看這個
+  目錄可用環境變數 KD80_LOG_DIR 改；Docker 版掛到主機的 ./logs，Docker 沒開也看得到。
+  System.out / System.err 由 ConsoleCapture 接進來（logger 名稱 console.out / console.err）。
+-->
+<configuration>
+  <property name="LOG_DIR" value="${KD80_LOG_DIR:-logs}"/>
+  <property name="FILE_PATTERN"
+            value="%d{yyyy-MM-dd HH:mm:ss.SSS, Asia/Taipei} %-5level [%thread] %logger{24} %X{job}- %msg%n"/>
+
+  <!-- 主控台：程式自己的紀錄 -->
+  <appender name="CONSOLE" class="com.kd80.spring.logging.OriginalConsoleAppender">
+    <target>out</target>
+    <encoder><pattern>%d{MM-dd HH:mm:ss, Asia/Taipei} %-5level %logger{0} %X{job}- %msg%n</pattern></encoder>
+  </appender>
+  <!-- 主控台：原本印到 System.out / System.err 的內容，照原樣輸出 -->
+  <appender name="RAW_OUT" class="com.kd80.spring.logging.OriginalConsoleAppender">
+    <target>out</target>
+    <encoder><pattern>%msg%n</pattern></encoder>
+  </appender>
+  <appender name="RAW_ERR" class="com.kd80.spring.logging.OriginalConsoleAppender">
+    <target>err</target>
+    <encoder><pattern>%msg%n</pattern></encoder>
+  </appender>
+
+  <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+    <file>${LOG_DIR}/kd80.log</file>
+    <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+      <fileNamePattern>${LOG_DIR}/archive/kd80.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+      <maxFileSize>20MB</maxFileSize>
+      <maxHistory>30</maxHistory>
+      <totalSizeCap>1GB</totalSizeCap>
+    </rollingPolicy>
+    <encoder><charset>UTF-8</charset><pattern>${FILE_PATTERN}</pattern></encoder>
+  </appender>
+
+  <appender name="ERROR_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+    <file>${LOG_DIR}/kd80-error.log</file>
+    <filter class="ch.qos.logback.classic.filter.ThresholdFilter"><level>WARN</level></filter>
+    <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+      <fileNamePattern>${LOG_DIR}/archive/kd80-error.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+      <maxFileSize>20MB</maxFileSize>
+      <maxHistory>90</maxHistory>
+      <totalSizeCap>500MB</totalSizeCap>
+    </rollingPolicy>
+    <encoder><charset>UTF-8</charset><pattern>${FILE_PATTERN}</pattern></encoder>
+  </appender>
+
+  <logger name="console.out" level="INFO" additivity="false">
+    <appender-ref ref="RAW_OUT"/>
+    <appender-ref ref="FILE"/>
+    <appender-ref ref="ERROR_FILE"/>
+  </logger>
+  <logger name="console.err" level="INFO" additivity="false">
+    <appender-ref ref="RAW_ERR"/>
+    <appender-ref ref="FILE"/>
+    <appender-ref ref="ERROR_FILE"/>
+  </logger>
+
+  <!-- 第三方套件只留警告以上，避免洗版 -->
+  <logger name="com.zaxxer.hikari" level="WARN"/>
+  <logger name="org.springframework" level="WARN"/>
+  <logger name="org.springframework.boot.SpringApplication" level="INFO"/>
+
+  <root level="INFO">
+    <appender-ref ref="CONSOLE"/>
+    <appender-ref ref="FILE"/>
+    <appender-ref ref="ERROR_FILE"/>
+  </root>
+</configuration>

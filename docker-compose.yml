@@ -39,6 +39,8 @@ services:
       FUGLE_API_KEY: ${FUGLE_API_KEY:-}     # 從主機環境變數帶入，不寫進檔案
       THREADS_USER_ID: ${THREADS_USER_ID:-}  # 從主機環境變數帶入（Threads 發文用）
       THREADS_TOKEN: ${THREADS_TOKEN:-}      # 從主機環境變數帶入，不寫進檔案
+    volumes:
+      - ./logs:/app/logs     # 日誌寫到主機的 logs/（kd80.log、kd80-error.log），Docker 沒開也看得到
 
   # 自動排程（長駐）：docker compose --profile auto up -d --build scheduler
   # 看紀錄：docker compose --profile auto logs -f scheduler　停止：docker compose --profile auto stop scheduler

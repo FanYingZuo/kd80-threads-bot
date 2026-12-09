@@ -7,6 +7,8 @@ kd80:
     token: ${THREADS_TOKEN:}
     dry-run: false                          # true = 只印出貼文、不真的發；目前為正式發文（需設好 THREADS_USER_ID、THREADS_TOKEN）
 spring:
+  main:
+    banner-mode: off
   datasource:
     url: ${DB_URL:jdbc:mysql://localhost:3306/kd80?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Taipei}
     username: ${DB_USER:kd80}

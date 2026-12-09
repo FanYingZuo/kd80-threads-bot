@@ -8,6 +8,7 @@ testout/
 # 密鑰與本機設定
 .env
 .env.*
+!.env.example
 *.env
 application-local.*
 application-secret.*
@@ -18,6 +19,7 @@ application-secret.*
 
 # log、IDE、系統檔
 *.log
+logs/
 .idea/
 .vscode/
 *.iml
