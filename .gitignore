@@ -29,3 +29,18 @@ Thumbs.db
 
 # 本機儀表板輸出（含研究資料，不上傳）
 dashboard/index.html
+
+# 2026-12 安全掃描後補充：備份、憑證、token、本機 Claude 設定
+*.bak
+*.tmp
+*.orig
+*.dump
+*backup*.sql
+*dump*.sql
+*token*.txt
+*secret*
+*.keystore
+*.pfx
+*.kdbx
+*.p8
+.claude/
